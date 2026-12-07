@@ -52,6 +52,9 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
 # Повторный запуск той же команды обновляет приложение, не создавая новую учётную запись.
 if [[ -f "/root/.wfm/config.json" || -f "/root/.wfm/state.json" ]] || systemctl is-active --quiet wfm 2>/dev/null; then
   ARCHIVE="${WFM_SOURCE_ARCHIVE:-}"
