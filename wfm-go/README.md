@@ -1,12 +1,12 @@
 # WFM by TSV
 
-**Версия: 1.6.3**
+**Версия: 1.6.4**
 
 Календарь смен 2/2 с просмотром любых будущих лет и праздниками России. В каждой смене фиксированы 3 перерыва по 10 минут и обед 30 минут. Авторасстановка и обучение времени сохранены. Caddy и DNS-01 не используются: сертификат выпускает hiddify.
 
 ```bash
 cd wfm-go
-sudo bash deploy/install.sh
+curl -fsSL https://raw.githubusercontent.com/vtsvw/WFM-by-TSV/main/wfm-go/deploy/install.sh | sudo bash
 ```
 
 Команды: `wfm-start`, `wfm-stop`, `wfm-reboot`, `wfm-backup`, `wfm-update` или `wfm-update архив.zip` (данные не трогает), `wfm-uninstall --yes`.

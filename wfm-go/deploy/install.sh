@@ -1,7 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_VERSION="1.6.3"
+# Единая команда: скачать последний стабильный релиз и определить install/update.
+if [[ "${1:-}" != "--local" ]]; then
+  [[ $EUID -eq 0 ]] || { echo "Запустите от root: curl ... | sudo bash" >&2; exit 1; }
+  for tool in curl unzip python3; do command -v "$tool" >/dev/null 2>&1 || { echo "Не найдена команда $tool" >&2; exit 1; }; done
+  BOOT_TMP="$(mktemp -d)"
+  trap 'rm -rf "$BOOT_TMP"' EXIT
+  echo "Загружаю исходники WFM из основной ветки GitHub…"
+  curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/heads/main.zip" -o "$BOOT_TMP/source.zip"
+  mkdir -p "$BOOT_TMP/source"
+  unzip -q "$BOOT_TMP/source.zip" -d "$BOOT_TMP/source"
+  LOCAL_INSTALLER="$(find "$BOOT_TMP/source" -type f -path '*/deploy/install.sh' -print -quit)"
+  [[ -n "$LOCAL_INSTALLER" ]] || { echo "В архиве не найден deploy/install.sh" >&2; rm -rf "$BOOT_TMP"; exit 1; }
+  if WFM_INSTALL_LOCAL=1 WFM_SOURCE_ARCHIVE="$BOOT_TMP/source.zip" bash "$LOCAL_INSTALLER" --local; then
+    exit 0
+  else
+    RC=$?
+    exit "$RC"
+  fi
+fi
+shift
+APP_VERSION="1.6.4"
 INSTALL_DIR="/opt/wfm"
 SERVICE_NAME="wfm"
 DATA_DIR="/root/.wfm"
@@ -15,7 +35,7 @@ NC='\033[0m'
 echo -e "${BOLD}${CYAN}"
 echo "╔══════════════════════════════════════╗"
 echo "║          WFM by TSV  installer       ║"
-echo "║     WFM by TSV · 1.6.3               ║"
+echo "║     WFM by TSV · 1.6.4               ║"
 echo "║     Поддержка: t.me/v_tsvw           ║"
 echo "╚══════════════════════════════════════╝"
 echo -e "${NC}"
@@ -25,12 +45,15 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-# Установщик предназначен для первой установки. Повторный запуск не должен
-# перезаписывать пароль, настройки и состояние существующей инсталляции.
-if [[ -f "/root/.wfm/config.json" || -f "/root/.wfm/state.json" ]]; then
-  echo -e "${RED}Обнаружены данные существующей WFM. Установщик остановлен, чтобы не сбросить учётную запись и настройки.${NC}"
-  echo "Для полной пересборки используйте: wfm-update /путь/к/архиву.zip"
-  exit 1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Повторный запуск той же команды обновляет приложение, не создавая новую учётную запись.
+if [[ -f "/root/.wfm/config.json" || -f "/root/.wfm/state.json" ]] || systemctl is-active --quiet wfm 2>/dev/null; then
+  ARCHIVE="${WFM_SOURCE_ARCHIVE:-}"
+  if [[ -z "$ARCHIVE" || ! -f "$ARCHIVE" ]]; then echo "Существующая установка обнаружена, архив релиза не найден. Данные не изменены." >&2; exit 1; fi
+  echo "Обнаружена существующая WFM — выполняю обновление с сохранением данных…"
+  if bash "$SRC_DIR/deploy/bin/wfm-update" "$ARCHIVE"; then exit 0; else exit $?; fi
 fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

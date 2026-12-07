@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.6.3"
+const AppVersion = "1.6.4"
 
 //go:embed web/*
 var webRoot embed.FS
@@ -725,7 +725,7 @@ const loginHTML = `<!doctype html>
         <button type="submit" id="btn">Войти</button>
         <div class="err" id="err">Неверный логин или пароль</div>
       </form>
-      <div class="ver">Версия: 1.6.3</div>
+      <div class="ver">Версия: 1.6.4</div>
     </div>
   </div>
   <script>
