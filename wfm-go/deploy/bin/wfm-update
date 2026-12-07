@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Безопасная полная пересборка WFM из архива. Каталог данных не заменяется.
+# Использование: wfm-update [/path/to/WFM-by-TSV-1.6.3-rebuilt.zip]
+set -Eeuo pipefail
+
+if [[ ${EUID} -ne 0 ]]; then
+  echo "Нужны права root: sudo wfm-update" >&2
+  exit 1
+fi
+
+export PATH="/usr/local/go/bin:${PATH:-}"
+INSTALL_DIR="${WFM_INSTALL_DIR:-/opt/wfm}"
+DATA_DIR="${WFM_DATA:-/root/.wfm}"
+SERVICE_NAME="${WFM_SERVICE_NAME:-wfm}"
+TMP="$(mktemp -d)"
+NEW_BIN="${INSTALL_DIR}/.wfm.new.$$"
+BACKUP_BIN="${DATA_DIR}/wfm.previous"
+SOURCE_BACKUP="${DATA_DIR}/source.previous.tar.gz"
+SOURCE_UPDATED=0
+BINARY_SWAPPED=0
+
+cleanup() {
+  rm -rf "$TMP"
+  rm -f "$NEW_BIN"
+}
+rollback() {
+  local rc=$?
+  trap - ERR
+  echo "Обновление не прошло. Выполняю откат…" >&2
+  if [[ "$BINARY_SWAPPED" == "1" && -f "$BACKUP_BIN" ]]; then
+    cp -a "$BACKUP_BIN" "${INSTALL_DIR}/.wfm.rollback.$$"
+    mv -f "${INSTALL_DIR}/.wfm.rollback.$$" "${INSTALL_DIR}/wfm"
+  fi
+  if [[ "$SOURCE_UPDATED" == "1" && -s "$SOURCE_BACKUP" ]]; then
+    find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name wfm -exec rm -rf -- {} +
+    tar -xzf "$SOURCE_BACKUP" -C "$INSTALL_DIR"
+  fi
+  systemctl restart "$SERVICE_NAME" || true
+  cleanup
+  exit "$rc"
+}
+trap cleanup EXIT
+trap rollback ERR
+
+if [[ $# -gt 1 ]]; then
+  echo "Использование: wfm-update [архив.zip]" >&2
+  exit 2
+fi
+
+mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+chmod 700 "$DATA_DIR"
+
+if [[ $# -eq 1 ]]; then
+  ZIP="$1"
+  [[ -f "$ZIP" ]] || { echo "Архив не найден: $ZIP" >&2; exit 1; }
+  command -v unzip >/dev/null 2>&1 || { echo "Не установлен unzip" >&2; exit 1; }
+  unzip -q "$ZIP" -d "$TMP/unpacked"
+  MAIN="$(find "$TMP/unpacked" -type f -name main.go -print -quit)"
+  [[ -n "$MAIN" ]] || { echo "В архиве не найден main.go" >&2; exit 1; }
+  SRC="${MAIN%/main.go}"
+  [[ -f "$SRC/go.mod" ]] || { echo "Рядом с main.go отсутствует go.mod" >&2; exit 1; }
+  mkdir -p "$TMP/stage"
+  cp -a "$SRC/." "$TMP/stage/"
+  (cd "$TMP/stage" && go build -trimpath -o "$NEW_BIN" .)
+  chmod 0755 "$NEW_BIN"
+
+  # Резервируем текущий исходный каталог отдельно от пользовательских данных.
+  if [[ -f "$INSTALL_DIR/main.go" ]]; then
+    tar -C "$INSTALL_DIR" --exclude='./wfm' --exclude='./.wfm.new.*' -czf "$SOURCE_BACKUP" .
+  fi
+  SOURCE_UPDATED=1
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a --delete --exclude='wfm' --exclude='.wfm.new.*' "$TMP/stage/" "$INSTALL_DIR/"
+  else
+    find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name wfm -exec rm -rf -- {} +
+    cp -a "$TMP/stage/." "$INSTALL_DIR/"
+  fi
+else
+  [[ -f "$INSTALL_DIR/main.go" && -f "$INSTALL_DIR/go.mod" ]] || {
+    echo "Исходники не найдены в $INSTALL_DIR. Передайте архив: wfm-update /путь/к/архиву.zip" >&2
+    exit 1
+  }
+  (cd "$INSTALL_DIR" && go build -trimpath -o "$NEW_BIN" .)
+  chmod 0755 "$NEW_BIN"
+fi
+
+if [[ -x "$INSTALL_DIR/wfm" ]]; then
+  cp -a "$INSTALL_DIR/wfm" "$BACKUP_BIN"
+fi
+mv -f "$NEW_BIN" "$INSTALL_DIR/wfm"
+BINARY_SWAPPED=1
+systemctl restart "$SERVICE_NAME"
+
+EXPECTED_VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\1/p' "$INSTALL_DIR/main.go" | head -n 1)"
+[[ -n "$EXPECTED_VERSION" ]] || { echo "Не удалось определить версию из main.go" >&2; exit 1; }
+PORT="9091"
+SCHEME="http"
+if [[ -f "$DATA_DIR/config.json" ]]; then
+  PORT="$(python3 - "$DATA_DIR/config.json" <<'PY'
+import json,sys
+try: print(json.load(open(sys.argv[1])).get('port') or '9091')
+except Exception: print('9091')
+PY
+)"
+  if python3 - "$DATA_DIR/config.json" <<'PY'
+import json,sys
+try:
+ d=json.load(open(sys.argv[1])); raise SystemExit(0 if d.get('tlsCert') and d.get('tlsKey') else 1)
+except Exception: raise SystemExit(1)
+PY
+  then SCHEME="https"; fi
+fi
+HEALTHY=0
+for _ in $(seq 1 45); do
+  if curl -kfsS --connect-timeout 2 --max-time 3 "${SCHEME}://127.0.0.1:${PORT}/api/version" 2>/dev/null | grep -Fq "\"version\":\"${EXPECTED_VERSION}\""; then
+    HEALTHY=1
+    break
+  fi
+  sleep 1
+done
+[[ "$HEALTHY" == "1" ]] || { echo "Новая версия не прошла проверку /api/version" >&2; exit 1; }
+
+BINARY_SWAPPED=0
+SOURCE_UPDATED=0
+trap - ERR
+cleanup
+trap - EXIT
+
+echo "WFM полностью пересобран и запущен: версия ${EXPECTED_VERSION}."
+echo "Данные, учётная запись и настройки в ${DATA_DIR} не заменялись."
+systemctl --no-pager --lines=5 status "$SERVICE_NAME"
