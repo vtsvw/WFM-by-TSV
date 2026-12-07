@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_VERSION="1.5"
+APP_VERSION="1.6"
 INSTALL_DIR="/opt/wfm"
 SERVICE_NAME="wfm"
 DATA_DIR="/root/.wfm"
@@ -15,7 +15,8 @@ NC='\033[0m'
 echo -e "${BOLD}${CYAN}"
 echo "╔══════════════════════════════════════╗"
 echo "║          WFM by TSV  installer       ║"
-echo "║     WFM by TSV · 1.5                 ║"
+echo "║     WFM by TSV · 1.6                 ║"
+echo "║     Поддержка: t.me/v_tsvw           ║"
 echo "╚══════════════════════════════════════╝"
 echo -e "${NC}"
 
@@ -47,13 +48,48 @@ fi
 WANT_TLS="n"
 TLS_CERT=""
 TLS_KEY=""
+IP_ONLY="n"
 echo "HTTPS:"
 echo "  1) HTTP, сертификат у hiddify (рекомендуется, порты 80/443 не трогаем)"
 echo "  2) Подключить уже выпущенный PEM hiddify (WFM сам слушает HTTPS на своём порту)"
+echo "  3) Выпустить сертификат Let's Encrypt на свой домен (автопродление)"
+echo "  4) Домен не требуется — доступ по IP сервера (не рекомендуется)"
+echo "  5) Локальная установка на Windows через PowerShell"
 read -r -p "Выбор [1]: " TLS_MODE
 TLS_MODE="${TLS_MODE:-1}"
 if [[ "$TLS_MODE" == "2" ]]; then
   WANT_TLS="y"
+elif [[ "$TLS_MODE" == "3" ]]; then
+  WANT_TLS="le"
+  if [[ -z "$DOMAIN" ]]; then
+    read -r -p "Укажите домен (например wfm.example.com): " DOMAIN
+    DOMAIN="$(echo "$DOMAIN" | tr -d '[:space:]')"
+  fi
+  if [[ -z "$DOMAIN" ]]; then
+    echo -e "${RED}Для сертификата нужен домен${NC}"
+    exit 1
+  fi
+elif [[ "$TLS_MODE" == "4" ]]; then
+  DOMAIN=""
+  IP_ONLY="y"
+  echo "Домен не используется. Открывайте сайт по IP (не рекомендуется)."
+elif [[ "$TLS_MODE" == "5" ]]; then
+  echo
+  echo "Локальная установка на Windows. На этом сервере служба не ставится."
+  echo "Скопируйте папку wfm-go на компьютер и в PowerShell выполните:"
+  echo "  Set-ExecutionPolicy -Scope Process Bypass"
+  echo "  cd ПУТЬ\\к\\wfm-go"
+  echo "  .\\deploy\\install-windows.ps1"
+  echo
+  echo "Как открыть сайт после запуска:"
+  echo "  • этот компьютер:      http://127.0.0.1:${PORT}"
+  echo "  • этот компьютер:      http://localhost:${PORT}"
+  echo "  • другие устройства:   http://IP-этого-ПК:${PORT}"
+  echo "    (скрипт попробует открыть порт в брандмауэре Windows)"
+  echo "  • ярлык на рабочем столе «WFM by TSV»"
+  echo
+  echo "Поддержка: https://t.me/v_tsvw"
+  exit 0
 fi
 
 read -r -p "Логин администратора [admin]: " ADMIN_USER
@@ -150,6 +186,29 @@ EOF
     TLS_CERT=""
     TLS_KEY=""
   fi
+elif [[ "$WANT_TLS" == "le" ]]; then
+  read -r -p "Email для Let's Encrypt [admin@${DOMAIN}]: " LE_EMAIL
+  LE_EMAIL="${LE_EMAIL:-admin@${DOMAIN}}"
+  if LINES="$(bash "$INSTALL_DIR/deploy/issue-cert.sh" "$DOMAIN" "$DATA_DIR" "$LE_EMAIL")"; then
+    TLS_CERT="$(echo "$LINES" | tail -n 2 | head -n 1)"
+    TLS_KEY="$(echo "$LINES" | tail -n 1)"
+    cat > "$DATA_DIR/config.json" <<EOF
+{
+  "port": "${PORT}",
+  "user": "${ADMIN_USER}",
+  "passHash": "${PASS_HASH}",
+  "salt": "${SALT}",
+  "domain": "${DOMAIN}",
+  "tlsCert": "${TLS_CERT}",
+  "tlsKey": "${TLS_KEY}"
+}
+EOF
+    chmod 600 "$DATA_DIR/config.json"
+  else
+    echo "Сертификат не выпущен. Служба останется на HTTP."
+    TLS_CERT=""
+    TLS_KEY=""
+  fi
 fi
 
 cat > /etc/systemd/system/${SERVICE_NAME}.service <<EOF
@@ -211,11 +270,18 @@ if systemctl is-active --quiet "${SERVICE_NAME}"; then
   echo -e "  Логин:   ${BOLD}${ADMIN_USER}${NC}"
   echo -e "  Данные:  ${DATA_DIR}"
   echo
-  echo "  Caddy и DNS-01 не используются. Сертификат выпускает hiddify."
-  if [[ "$SCHEME" == "http" && -n "$DOMAIN" ]]; then
-    echo "  В hiddify направьте домен на 127.0.0.1:${PORT}"
+  echo "  Caddy не используется."
+  if [[ "$IP_ONLY" == "y" ]]; then
+    echo "  Домен не задан: сайт только по IP. Для доступа из интернета это не рекомендуется."
+  elif [[ -n "$TLS_CERT" && "$WANT_TLS" == "le" ]]; then
+    echo "  Сертификат Let's Encrypt. Продление автоматическое."
+  else
+    echo "  Сертификат выпускает hiddify, если домен смотрит на этот сервер."
+    if [[ "$SCHEME" == "http" && -n "$DOMAIN" ]]; then
+      echo "  В hiddify направьте домен на 127.0.0.1:${PORT}"
+    fi
   fi
-  echo
+  echo "  Поддержка: https://t.me/v_tsvw"
 else
   echo -e "${RED}Сервис не запустился. journalctl -u ${SERVICE_NAME} -e${NC}"
   systemctl status "${SERVICE_NAME}" --no-pager || true
