@@ -3,6 +3,24 @@
 # Использование: wfm-update [/path/to/WFM-by-TSV-1.6.3-rebuilt.zip]
 set -Eeuo pipefail
 
+# Без аргумента скачивает последний стабильный GitHub Release и обновляет из его архива.
+if [[ $# -eq 0 ]]; then
+  BOOT_TMP="$(mktemp -d)"
+  trap 'rm -rf "$BOOT_TMP"' EXIT
+  curl -fsSL --connect-timeout 15 --max-time 45 -A "WFM-by-TSV-updater" "https://api.github.com/repos/vtsvw/WFM-by-TSV/releases/latest" -o "$BOOT_TMP/release.json"
+  TAG="$(python3 - "$BOOT_TMP/release.json" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+if d.get("draft") or d.get("prerelease"): raise SystemExit("Последний релиз не стабильный")
+print(d.get("tag_name",""))
+PY
+)"
+  [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || { echo "Некорректный тег GitHub: $TAG" >&2; exit 1; }
+  curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/${TAG}.zip" -o "$BOOT_TMP/source.zip"
+  "$0" "$BOOT_TMP/source.zip"
+  exit $?
+fi
+
 if [[ ${EUID} -ne 0 ]]; then
   echo "Нужны права root: sudo wfm-update" >&2
   exit 1
