@@ -16,10 +16,12 @@ export const STATUS_OPTIONS = [
   { id: "off", label: "Выходной" },
 ];
 
+// Fixed break contract for every shift: 3 x 10 minutes + 1 x 30-minute lunch.
+// The `at` percentages intentionally match v1.0.3 so auto-placement stays unchanged.
 const DEFAULT_BREAKS = () => [
-  { id: "b1", name: "Перерыв 1", kind: "rest", at: 16, minutes: 15 },
+  { id: "b1", name: "Перерыв 1", kind: "rest", at: 16, minutes: 10 },
   { id: "lunch", name: "Обед", kind: "lunch", at: 50, minutes: 30 },
-  { id: "b2", name: "Перерыв 2", kind: "rest", at: 75, minutes: 15 },
+  { id: "b2", name: "Перерыв 2", kind: "rest", at: 75, minutes: 10 },
   { id: "b3", name: "Перерыв 3", kind: "rest", at: 90, minutes: 10 },
 ];
 
@@ -127,55 +129,33 @@ export function defaultState() {
   };
 }
 
-function normalizeBreak(item, index) {
-  const id = typeof item?.id === "string" && item.id ? item.id : uid("b");
-  const kind = item?.kind === "lunch" ? "lunch" : "rest";
-  return {
-    id,
-    name: typeof item?.name === "string" && item.name.trim() ? item.name.trim() : kind === "lunch" ? "Обед" : `Перерыв ${index + 1}`,
-    kind,
-    at: clamp(Number(item?.at) || 0, 0, 100),
-    minutes: clamp(Number(item?.minutes) || 10, 1, 180),
-  };
+function normalizeBreakTemplates(raw) {
+  const incoming = Array.isArray(raw) ? raw : [];
+  return DEFAULT_BREAKS().map((slot, index) => {
+    const item = incoming[index];
+    const at = Number(item?.at);
+    return {
+      id: typeof item?.id === "string" && item.id ? item.id : slot.id,
+      name: slot.name,
+      kind: slot.kind,
+      at: clamp(Number.isFinite(at) ? at : slot.at, 0, 100),
+      minutes: slot.minutes,
+    };
+  });
 }
 
-function normalizeOverride(raw) {
+function normalizeOverride(raw, state) {
   if (!raw || typeof raw !== "object") return null;
   const out = {};
   if (typeof raw.status === "string") out.status = raw.status;
   if (typeof raw.start === "string") out.start = raw.start;
   if (typeof raw.end === "string") out.end = raw.end;
   if (Array.isArray(raw.breaks)) {
-    out.breaks = raw.breaks.map((b, i) => ({
-      id: typeof b?.id === "string" && b.id ? b.id : uid("d"),
-      name: typeof b?.name === "string" ? b.name : "Перерыв",
-      kind: b?.kind === "lunch" ? "lunch" : "rest",
-      offset: clamp(Number(b?.offset) || 0, 0, 24 * 60),
-      minutes: clamp(Number(b?.minutes) || 10, 1, 180),
-    }));
+    out.breaks = raw.breaks.length
+      ? normalizeDayBreakSet(raw.breaks, state, out.start || state.start, out.end || state.end)
+      : [];
   }
   if (raw.breaksCustom === true) out.breaksCustom = true;
-  if (typeof raw.note === "string" && raw.note.trim()) out.note = raw.note.trim().slice(0, 240);
-  if (raw.fact && typeof raw.fact === "object") {
-    const clean = (arr) =>
-      Array.isArray(arr)
-        ? arr
-            .slice(0, 12)
-            .map((x) => ({
-              out: typeof x?.out === "string" ? x.out : "",
-              in: typeof x?.in === "string" ? x.in : "",
-            }))
-            .filter((x) => x.out)
-        : [];
-    const fact = {
-      start: typeof raw.fact.start === "string" ? raw.fact.start : "",
-      end: typeof raw.fact.end === "string" ? raw.fact.end : "",
-      breaks: clean(raw.fact.breaks),
-      pauses: clean(raw.fact.pauses),
-    };
-    if (fact.start || fact.end || fact.breaks.length || fact.pauses.length) out.fact = fact;
-  }
-  if (!out.status && !out.start && !out.end && !out.breaks && !out.note && !out.fact) return null;
   return out;
 }
 
@@ -245,9 +225,9 @@ export function migrate(source) {
     anchorWork: source.anchorWork !== false && source.anchorWork !== "false",
     schedule: source.schedule === "5/2" ? "5/2" : "2/2",
     learnEnabled: source.learnEnabled !== false && source.learnEnabled !== "false",
-    breaks: Array.isArray(source.breaks) && source.breaks.length
-      ? source.breaks.map((b, i) => normalizeBreak(b, i))
-      : DEFAULT_BREAKS(),
+    breaks: normalizeBreakTemplates(
+      Array.isArray(source.breaks) ? source.breaks : Array.isArray(source.templates) ? source.templates : [],
+    ),
     learning: {},
     days: {},
     users: normalizeUsers(source.users),
@@ -276,15 +256,11 @@ export function migrate(source) {
   if (source.days && typeof source.days === "object") {
     for (const [date, raw] of Object.entries(source.days)) {
       if (!isDate(date)) continue;
-      const ov = normalizeOverride(raw);
+      const ov = normalizeOverride(raw, next);
       if (ov) next.days[date] = ov;
     }
   }
 
-  // legacy flat keys support
-  if (!Array.isArray(source.breaks) && Array.isArray(source.templates)) {
-    next.breaks = source.templates.map((b, i) => normalizeBreak(b, i));
-  }
 
   return next;
 }
@@ -336,17 +312,55 @@ function planBreaks(state, start, end) {
   const dur = durationMinutes(start, end);
   const planned = state.breaks.map((tpl) => {
     const blend = state.learnEnabled ? blendSlot(tpl, state.learning[tpl.id]) : { at: tpl.at, minutes: tpl.minutes };
-    const offset = clamp(Math.round((blend.at / 100) * dur), 0, Math.max(0, dur - blend.minutes));
+    const offset = clamp(Math.round((blend.at / 100) * dur), 0, Math.max(0, dur - tpl.minutes));
     return {
       id: tpl.id,
       name: tpl.name,
       kind: tpl.kind,
       offset,
-      minutes: blend.minutes,
+      minutes: tpl.minutes,
       at: blend.at,
     };
   });
   return resolveOverlaps(planned, dur);
+}
+
+function normalizeDayBreakSet(rawBreaks, state, start, end) {
+  const planned = planBreaks(state, start, end);
+  const incoming = Array.isArray(rawBreaks) ? rawBreaks : [];
+  const used = new Set();
+  const restQueue = incoming
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => item && item.kind !== "lunch")
+    .sort((a, b) => (Number(a.item.offset) || 0) - (Number(b.item.offset) || 0));
+
+  const normalized = planned.map((slot) => {
+    let candidateIndex = incoming.findIndex((item, index) => !used.has(index) && item?.id === slot.id);
+
+    if (candidateIndex < 0 && slot.kind === "lunch") {
+      candidateIndex = incoming.findIndex((item, index) => !used.has(index) && item?.kind === "lunch");
+    }
+
+    if (candidateIndex < 0 && slot.kind === "rest") {
+      const fallback = restQueue.find(({ index }) => !used.has(index));
+      if (fallback) candidateIndex = fallback.index;
+    }
+
+    const candidate = candidateIndex >= 0 ? incoming[candidateIndex] : null;
+    if (candidateIndex >= 0) used.add(candidateIndex);
+    const candidateOffset = Number(candidate?.offset);
+
+    return {
+      id: typeof candidate?.id === "string" && candidate.id ? candidate.id : slot.id,
+      name: slot.name,
+      kind: slot.kind,
+      offset: clamp(Number.isFinite(candidateOffset) ? candidateOffset : slot.offset, 0, durationMinutes(start, end)),
+      minutes: slot.minutes,
+      at: slot.at,
+    };
+  });
+
+  return resolveOverlaps(normalized, durationMinutes(start, end));
 }
 
 export function resolveOverlaps(breaks, dur) {
@@ -422,16 +436,7 @@ export function resolveDay(state, date) {
   let breaksCustom = false;
   if (working) {
     if (Array.isArray(ov.breaks) && ov.breaks.length) {
-      breaks = resolveOverlaps(
-        ov.breaks.map((b) => ({
-          id: b.id,
-          name: b.name,
-          kind: b.kind === "lunch" ? "lunch" : "rest",
-          offset: Number(b.offset) || 0,
-          minutes: Number(b.minutes) || 10,
-        })),
-        durationMinutes(start, end),
-      );
+      breaks = normalizeDayBreakSet(ov.breaks, state, start, end);
       breaksCustom = true;
     } else {
       breaks = planBreaks(state, start, end);
@@ -620,7 +625,7 @@ export function reduceStatus(state, date, status) {
   if (status === "auto") {
     const cur = { ...days[date] };
     delete cur.status;
-    if (!cur.start && !cur.end && !cur.breaks && !cur.note && !cur.fact) delete days[date];
+    if (!cur.start && !cur.end && !cur.breaks) delete days[date];
     else days[date] = cur;
   } else {
     days[date] = { ...days[date], status };
@@ -643,16 +648,7 @@ export function reduceDayBreaks(state, date, breaks) {
   if (!isDate(date)) return null;
   const day = resolveDay(state, date);
   const dur = durationMinutes(day.start, day.end);
-  const normalized = resolveOverlaps(
-    (breaks || []).map((b) => ({
-      id: b.id || uid("d"),
-      name: b.name || "Перерыв",
-      kind: b.kind === "lunch" ? "lunch" : "rest",
-      offset: clamp(Number(b.offset) || 0, 0, dur),
-      minutes: clamp(Number(b.minutes) || 10, 1, 180),
-    })),
-    dur,
-  );
+  const normalized = normalizeDayBreakSet(breaks, state, day.start, day.end);
   const days = ensureDay(state, date);
   days[date] = { ...days[date], breaks: normalized, breaksCustom: true };
   const learning = absorbLearning(state, date, normalized, day.start, day.end);
@@ -674,45 +670,31 @@ export function reduceResetDayBreaks(state, date) {
     const samples = (learning[id].samples || []).filter((s) => s.date !== date);
     learning[id] = { samples };
   }
-  if (!cur.status && !cur.start && !cur.end && !cur.note && !cur.fact) delete days[date];
+  if (!cur.status && !cur.start && !cur.end) delete days[date];
   else days[date] = cur;
   return migrate({ ...state, days, learning });
 }
 
 export function reduceAddDayBreak(state, date) {
-  if (!isDate(date)) return null;
-  const day = resolveDay(state, date);
-  if (!day.working) return null;
-  const dur = durationMinutes(day.start, day.end);
-  const breaks = [...day.breaks, {
-    id: uid("d"),
-    name: "Перерыв",
-    kind: "rest",
-    offset: Math.round(dur * 0.4),
-    minutes: 10,
-  }];
-  return reduceDayBreaks(state, date, breaks);
+  // Break count is fixed in 1.4~f; manual changes are time shifts only.
+  return null;
 }
 
 export function reduceTemplate(state, id, patch) {
-  const breaks = state.breaks.map((b) => (b.id === id ? normalizeBreak({ ...b, ...patch }, 0) : b));
+  const breaks = state.breaks.map((item) => {
+    if (item.id !== id) return item;
+    const at = Number(patch?.at);
+    return { ...item, at: clamp(Number.isFinite(at) ? at : item.at, 0, 100) };
+  });
   return migrate({ ...state, breaks });
 }
 
 export function reduceAddTemplate(state) {
-  const breaks = [
-    ...state.breaks,
-    normalizeBreak({ id: uid("t"), name: "Перерыв", kind: "rest", at: 40, minutes: 10 }, state.breaks.length),
-  ];
-  return migrate({ ...state, breaks });
+  return state;
 }
 
 export function reduceRemoveTemplate(state, id) {
-  if ((state.breaks || []).length <= 1) return state;
-  const breaks = state.breaks.filter((b) => b.id !== id);
-  const learning = { ...(state.learning || {}) };
-  delete learning[id];
-  return migrate({ ...state, breaks, learning });
+  return state;
 }
 
 export function reduceResetTemplate(state) {
@@ -727,7 +709,7 @@ export function reduceApplyLearning(state) {
   const breaks = state.breaks.map((tpl) => {
     const blend = blendSlot(tpl, state.learning?.[tpl.id]);
     if (blend.count < 2) return tpl;
-    return normalizeBreak({ ...tpl, at: blend.at, minutes: blend.minutes }, 0);
+    return { ...tpl, at: blend.at };
   });
   // clear learning after applying into template
   return migrate({ ...state, breaks, learning: {} });
@@ -735,57 +717,4 @@ export function reduceApplyLearning(state) {
 
 export function makeBackup(state) {
   return JSON.stringify(migrate(state), null, 2);
-}
-
-const STATUTORY = [
-  ["01-01", "Новый год"],
-  ["01-02", "Новогодние каникулы"],
-  ["01-03", "Новогодние каникулы"],
-  ["01-04", "Новогодние каникулы"],
-  ["01-05", "Новогодние каникулы"],
-  ["01-06", "Новогодние каникулы"],
-  ["01-07", "Рождество"],
-  ["01-08", "Новогодние каникулы"],
-  ["02-23", "День защитника Отечества"],
-  ["03-08", "Международный женский день"],
-  ["05-01", "Праздник Весны и Труда"],
-  ["05-09", "День Победы"],
-  ["06-12", "День России"],
-  ["11-04", "День народного единства"],
-];
-
-const EXTRA_HOLIDAYS = {
-  2026: {
-    "01-09": "Перенос выходного",
-    "03-09": "Перенос 8 марта",
-    "05-11": "Перенос 9 мая",
-    "12-31": "Перенос выходного",
-  },
-  2027: {
-    "02-22": "Перенос выходного",
-    "11-05": "Перенос выходного",
-    "12-31": "Перенос выходного",
-  },
-};
-
-export function holidayInfo(iso) {
-  if (!isDate(iso)) return null;
-  const year = Number(iso.slice(0, 4));
-  const md = iso.slice(5);
-  const base = STATUTORY.find((item) => item[0] === md);
-  if (base) return base[1];
-  const extra = EXTRA_HOLIDAYS[year];
-  if (extra && extra[md]) return extra[md];
-  if (!EXTRA_HOLIDAYS[year]) {
-    for (const [key, name] of STATUTORY) {
-      const d = new Date(`${year}-${key}T12:00:00`);
-      if (d.getDay() !== 0 && d.getDay() !== 6) continue;
-      const next = new Date(d);
-      do {
-        next.setDate(next.getDate() + 1);
-      } while (next.getDay() === 0 || next.getDay() === 6 || STATUTORY.some((item) => item[0] === formatDate(next).slice(5)));
-      if (formatDate(next) === iso) return `Перенос: ${name}`;
-    }
-  }
-  return null;
 }

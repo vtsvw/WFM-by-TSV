@@ -18,20 +18,16 @@ import {
   migrate,
   parseHM,
   formatHM,
-  reduceAddDayBreak,
-  reduceAddTemplate,
   reduceApplyLearning,
   reduceDayBreaks,
   reduceDayClock,
   reducePatch,
-  reduceRemoveTemplate,
   reduceResetDayBreaks,
   reduceResetTemplate,
   reduceStatus,
   reduceTemplate,
   resolveDay,
   weekdayOffset,
-  holidayInfo,
 } from "./engine.js";
 
 const VERSION = "1.5";
@@ -47,11 +43,58 @@ let selected = null;
 let today = null;
 let dragging = null;
 let flashTimer = null;
-let page = "schedule";
+let page = "schedule"; // schedule | stats | salary | vacation | settings | users
 let updateInfo = { available: false, latest: "", applying: false };
-let vacPage = 0;
-let me = { user: "", admin: false };
-let accountList = [];
+let holidayYear = null;
+let holidays = {};
+
+const RU_FIXED_HOLIDAYS = {
+  "01-01": "Новогодние каникулы", "01-02": "Новогодние каникулы",
+  "01-03": "Новогодние каникулы", "01-04": "Новогодние каникулы",
+  "01-05": "Новогодние каникулы", "01-06": "Новогодние каникулы",
+  "01-07": "Рождество Христово", "01-08": "Новогодние каникулы",
+  "02-23": "День защитника Отечества", "03-08": "Международный женский день",
+  "05-01": "Праздник Весны и Труда", "05-09": "День Победы",
+  "06-12": "День России", "11-04": "День народного единства",
+};
+
+function fixedHolidays(year) {
+  return Object.fromEntries(Object.entries(RU_FIXED_HOLIDAYS).map(([md, name]) => [`${year}-${md}`, name]));
+}
+
+async function syncHolidays(year) {
+  const fallback = fixedHolidays(year);
+  holidays = { ...fallback };
+  holidayYear = year;
+  try {
+    const cacheKey = `wfm-consultant-holidays-${year}`;
+    const cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
+    if (cached && Date.now() - cached.savedAt < 30 * 86400000 && cached.items) {
+      holidays = { ...fallback, ...cached.items };
+    } else if (mode === "server") {
+      const response = await fetch(`/api/holidays/source?year=${year}`);
+      if (!response.ok) throw new Error(`ConsultantPlus HTTP ${response.status}`);
+      const html = await response.text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const content = doc.body?.innerText || doc.body?.textContent || "";
+      const section = content.split(`Нерабочие праздничные дни в ${year} году`)[1]?.split("Перенос выходных дней")[0] || "";
+      const monthNumbers = { января: "01", февраля: "02", марта: "03", апреля: "04", мая: "05", июня: "06", июля: "07", августа: "08", сентября: "09", октября: "10", ноября: "11", декабря: "12" };
+      const parsed = {};
+      const re = /([0-9,\s]+)\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s*[—–-]\s*([^\n;]+)/g;
+      let match;
+      while ((match = re.exec(section))) {
+        const days = match[1].match(/\d+/g) || [];
+        for (const d of days) parsed[`${year}-${monthNumbers[match[2]]}-${String(Number(d)).padStart(2, "0")}`] = match[3].trim();
+      }
+      if (!Object.keys(parsed).length) throw new Error("Не удалось разобрать раздел праздников КонсультантПлюс");
+      holidays = { ...fallback, ...parsed };
+      localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), items: parsed }));
+    }
+  } catch (error) {
+    console.warn("Не удалось синхронизировать производственный календарь КонсультантПлюс; федеральные даты сохранены:", error);
+  }
+  if (view.year === year) render();
+}
 
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
@@ -173,19 +216,15 @@ function monthStats(year, month) {
 
 function accrueVacation(st) {
   const v = { ...(st.vacation || {}) };
-  const rate = 2.33;
+  const rate = Number(v.accrualPerMonth) || 2.33;
   let balance = Number(v.balance) || 0;
-  const now = moscowNow();
-  const thisFirst = `${now.iso.slice(0, 7)}-01`;
-  let last = v.lastAccrual && /^\d{4}-\d{2}-\d{2}$/.test(v.lastAccrual) ? v.lastAccrual : "2026-11-01";
-  if (now.iso >= thisFirst && last < thisFirst) {
-    const ly = Number(last.slice(0, 4));
-    const lm = Number(last.slice(5, 7));
-    const cy = Number(thisFirst.slice(0, 4));
-    const cm = Number(thisFirst.slice(5, 7));
-    const months = (cy - ly) * 12 + (cm - lm);
-    if (months > 0) balance = Math.round((balance + months * rate) * 100) / 100;
-    last = thisFirst;
+  let last = v.lastAccrual || formatDate(new Date());
+  const now = new Date();
+  const lastD = new Date(`${last}T12:00:00`);
+  let months = (now.getFullYear() - lastD.getFullYear()) * 12 + (now.getMonth() - lastD.getMonth());
+  if (months > 0) {
+    balance = Math.round((balance + months * rate) * 100) / 100;
+    last = formatDate(now);
   }
   return { ...v, balance, lastAccrual: last, accrualPerMonth: rate };
 }
@@ -278,129 +317,6 @@ function yearVacationPlan(year) {
   return [long, spring, autumn].filter(Boolean);
 }
 
-function collectWindows(year, length) {
-  const out = [];
-  for (let month = 0; month < 12; month += 1) {
-    if (month === 0 || month === 10) continue;
-    const last = daysInMonth(year, month);
-    for (let day = 1; day <= last; day += 3) {
-      const from = formatISO(year, month, day);
-      if (rangeHitsBan(from, length)) continue;
-      const to = addDaysISO(from, length - 1);
-      if (Number(to.slice(0, 4)) !== year) continue;
-      out.push({ from, to, days: length, workDays: spanWork(from, length) });
-    }
-  }
-  return out;
-}
-
-function vacationOffers(year, balance, page) {
-  const days = Math.max(0, Math.floor(Number(balance) || 0));
-  const packs = [];
-  if (days >= 28) {
-    const base = yearVacationPlan(year);
-    if (base.length === 3) packs.push(base);
-    const alt14 = collectWindows(year, 14);
-    const alt7 = collectWindows(year, 7);
-    for (let i = 0; i < alt14.length && packs.length < 12; i += 2) {
-      const a = alt14[i];
-      const b = alt7.find((w) => !overlaps(a.from, a.days, w.from, w.days) && Number(w.from.slice(5, 7)) <= 5);
-      const c = alt7.find((w) => Number(w.from.slice(5, 7)) >= 8 && !overlaps(a.from, a.days, w.from, w.days) && (!b || !overlaps(b.from, b.days, w.from, w.days)));
-      if (b && c) packs.push([a, b, c]);
-    }
-  } else if (days >= 14) {
-    const rest = days - 14 >= 2 ? Math.min(7, days - 14) : 0;
-    for (const a of collectWindows(year, 14)) {
-      if (!rest) {
-        packs.push([a]);
-        continue;
-      }
-      const b = collectWindows(year, rest).find((w) => !overlaps(a.from, 14, w.from, rest));
-      packs.push(b ? [a, b] : [a]);
-      if (packs.length > 16) break;
-    }
-  } else if (days >= 2) {
-    const len = days >= 7 ? 7 : days;
-    for (const w of collectWindows(year, len)) packs.push([w]);
-  }
-  const uniq = [];
-  const seen = new Set();
-  for (const pack of packs) {
-    const key = pack.map((w) => w.from).join("|");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    uniq.push(pack);
-  }
-  const start = page * 3;
-  return { packs: uniq.slice(start, start + 3), more: start + 3 < uniq.length, total: uniq.length };
-}
-
-function hmToMin(v) {
-  const n = parseHM(v);
-  return n == null ? null : n;
-}
-
-function spanMinutes(out, inn) {
-  const a = hmToMin(out);
-  const b = hmToMin(inn);
-  if (a == null || b == null) return 0;
-  let d = b - a;
-  if (d < 0) d += 1440;
-  return d;
-}
-
-function factSummary(day) {
-  const fact = day?.fact;
-  if (!fact) return null;
-  const plannedDur = durationMinutes(day.start, day.end);
-  const plannedBreak = (day.breaks || []).reduce((s, b) => s + (b.minutes || 0), 0);
-  const plannedWork = Math.max(0, plannedDur - plannedBreak);
-  let rest = 0;
-  let openBreak = false;
-  for (const b of fact.breaks || []) {
-    if (b.in) rest += spanMinutes(b.out, b.in);
-    else openBreak = true;
-  }
-  let pause = 0;
-  let openPause = false;
-  for (const p of fact.pauses || []) {
-    if (p.in) pause += spanMinutes(p.out, p.in);
-    else openPause = true;
-  }
-  let actual = 0;
-  if (fact.start && fact.end) actual = Math.max(0, spanMinutes(fact.start, fact.end) - rest - pause);
-  const delta = fact.end ? actual - plannedWork : null;
-  return { plannedWork, actual, rest, pause, plannedBreak, delta, openBreak, openPause, started: !!fact.start, ended: !!fact.end };
-}
-
-function punch(date, kind) {
-  const now = moscowNow().label;
-  const day = resolveDay(state, date);
-  const fact = {
-    start: day.fact?.start || "",
-    end: day.fact?.end || "",
-    breaks: [...(day.fact?.breaks || [])],
-    pauses: [...(day.fact?.pauses || [])],
-  };
-  if (kind === "start") {
-    if (!fact.start) fact.start = now;
-  } else if (kind === "break") {
-    fact.breaks.push({ out: now, in: "" });
-  } else if (kind === "back") {
-    const last = [...fact.breaks].reverse().find((b) => !b.in);
-    if (last) last.in = now;
-  } else if (kind === "pause") {
-    fact.pauses.push({ out: now, in: "" });
-  } else if (kind === "unpause") {
-    const last = [...fact.pauses].reverse().find((b) => !b.in);
-    if (last) last.in = now;
-  } else if (kind === "end") {
-    fact.end = now;
-  }
-  const days = { ...state.days, [date]: { ...(state.days[date] || {}), fact } };
-  commit({ ...state, days }, "Факт записан");
-}
-
 function isSecondWorkDay(iso) {
   const prev = addDaysISO(iso, -1);
   const next = addDaysISO(iso, 1);
@@ -476,21 +392,6 @@ function navIcon(name) {
   return icons[name] || "";
 }
 
-function factButtons(date, day) {
-  const sum = factSummary(day);
-  const line = sum
-    ? `<p class="sub">Факт: ${sum.started ? "начало есть" : "не начата"}${sum.ended ? `, работа ${Math.round(sum.actual)} мин` : ""}. Отдых ${sum.rest} мин, пауза ${sum.pause} мин${sum.delta == null ? "" : sum.delta >= 0 ? `, переработка ${sum.delta} мин` : `, недоработка ${-sum.delta} мин`}.</p>`
-    : `<p class="sub">План и факт сравнятся после отметок.</p>`;
-  return `<div class="fact-row">
-      <button class="btn" type="button" data-act="punch" data-kind="start" data-date="${date}">Начал</button>
-      <button class="btn" type="button" data-act="punch" data-kind="break" data-date="${date}">На перерыв</button>
-      <button class="btn" type="button" data-act="punch" data-kind="back" data-date="${date}">Вернулся</button>
-      <button class="btn" type="button" data-act="punch" data-kind="pause" data-date="${date}">Пауза</button>
-      <button class="btn" type="button" data-act="punch" data-kind="unpause" data-date="${date}">С паузы</button>
-      <button class="btn primary" type="button" data-act="punch" data-kind="end" data-date="${date}">Закончил</button>
-    </div>${line}`;
-}
-
 function renderSchedule() {
   const count = daysInMonth(view.year, view.month);
   const offset = weekdayOffset(view.year, view.month);
@@ -500,9 +401,9 @@ function renderSchedule() {
   for (let d = 1; d <= count; d += 1) {
     const iso = formatISO(view.year, view.month, d);
     const item = resolveDay(state, iso);
-    const holiday = holidayInfo(iso);
+    const holidayName = holidays[iso] || "";
     cells.push(
-      `<button type="button" class="cell ${dayTone(item)}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}${holiday ? " holiday" : ""}" data-act="pick" data-date="${iso}" title="${esc(holiday || "")}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${esc(holiday ? "праздник" : dayTag(item))}</span></button>`,
+      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${holidayName ? " holiday" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
     );
   }
   const live = today ? liveFor(resolveDay(state, today), new Date()) : null;
@@ -515,9 +416,7 @@ function renderSchedule() {
     <div class="layout">
       <section class="glass">
         <div class="head">
-          <button class="btn" type="button" data-act="year" data-delta="-1">‹</button>
-          <h1>${MONTHS[view.month]} ${view.year}</h1>
-          <button class="btn" type="button" data-act="year" data-delta="1">›</button>
+          <div class="calendar-title"><button class="btn year-nav" type="button" data-act="year-prev" aria-label="Предыдущий год">‹</button><h1>${MONTHS[view.month]} ${view.year}</h1><button class="btn year-nav" type="button" data-act="year-next" aria-label="Следующий год">›</button></div>
           <button class="btn" type="button" data-act="today">Сегодня</button>
         </div>
         <div class="months">${MONTHS.map((name, index) => `<button type="button" class="${index === view.month ? "on" : ""}" data-act="month" data-month="${index}">${esc(name.slice(0, 3))}</button>`).join("")}</div>
@@ -539,10 +438,7 @@ function renderSchedule() {
               <div class="row">
                 <input data-k="dstart" type="time" value="${esc(day.start)}">
                 <input data-k="dend" type="time" value="${esc(day.end)}">
-              </div>
-              <input data-k="dnote" type="text" maxlength="240" placeholder="Заметка к смене" value="${esc(state.days?.[selected]?.note || "")}" style="width:100%;margin-top:8px">
-              ${holidayInfo(selected) ? `<p class="sub">Праздник РФ: ${esc(holidayInfo(selected))}</p>` : ""}
-              ${factButtons(selected, day)}`
+              </div>`
             : `<p class="sub">Выберите день</p>`
         }
       </section>
@@ -583,8 +479,7 @@ function renderSchedule() {
       ${
         day?.working
           ? `<div class="row" style="margin-top:12px">
-              <button class="btn" type="button" data-act="addbreak">+ Перерыв</button>
-              <button class="btn" type="button" data-act="auto">Авто</button>
+              <button class="btn" type="button" data-act="auto">Авторасстановка</button>
             </div>`
           : ""
       }
@@ -592,93 +487,27 @@ function renderSchedule() {
   `;
 }
 
-function trendReport(year, month) {
-  const count = daysInMonth(year, month);
-  let plannedMin = 0;
-  let actualMin = 0;
-  let factDays = 0;
-  let rest = 0;
-  let pause = 0;
-  let plannedRest = 0;
-  const byWd = Array.from({ length: 7 }, () => ({ n: 0, min: 0 }));
-  for (let d = 1; d <= count; d += 1) {
-    const iso = formatISO(year, month, d);
-    const day = resolveDay(state, iso);
-    if (!day.working) continue;
-    const sum = factSummary(day);
-    const planned = sum ? sum.plannedWork : Math.max(0, durationMinutes(day.start, day.end));
-    plannedMin += planned;
-    const wd = new Date(`${iso}T12:00:00`).getDay();
-    if (sum && sum.ended) {
-      actualMin += sum.actual;
-      factDays += 1;
-      rest += sum.rest;
-      pause += sum.pause;
-      plannedRest += sum.plannedBreak;
-      byWd[wd].n += 1;
-      byWd[wd].min += sum.actual;
-    } else {
-      byWd[wd].n += 1;
-      byWd[wd].min += planned;
-    }
-  }
-  const deltaH = Math.round(((actualMin - (factDays ? plannedMin : 0)) / 60) * 10) / 10;
-  let drift = "Пока мало данных, чтобы судить о сдвиге перерывов.";
-  const shifts = [];
-  const dur = durationMinutes(state.start, state.end) || 1;
-  for (const tpl of state.breaks || []) {
-    const samples = state.learning?.[tpl.id]?.samples || [];
-    if (samples.length < 3) continue;
-    const med = [...samples.map((s) => s.at)].sort((a, b) => a - b)[Math.floor(samples.length / 2)];
-    shifts.push(Math.round(((med - tpl.at) / 100) * dur));
-  }
-  if (shifts.length) {
-    const avg = Math.round(shifts.reduce((a, b) => a + b, 0) / shifts.length);
-    if (Math.abs(avg) < 15) drift = "Перерывы держатся близко к шаблону.";
-    else if (avg > 0) drift = `Перерывы стабильно сдвигаются примерно на ${avg} мин позже.`;
-    else drift = `Перерывы стабильно сдвигаются примерно на ${-avg} мин раньше.`;
-  }
-  const names = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
-  const week = byWd
-    .map((b, i) => (b.n ? `${names[i]} ${Math.round((b.min / b.n / 60) * 10) / 10} ч` : ""))
-    .filter(Boolean)
-    .join(" · ");
-  let headline = "В этом месяце факт ещё не закрыт отметкой «Закончил».";
-  if (factDays) {
-    headline = deltaH >= 0 ? `В этом месяце переработка ${deltaH} ч.` : `В этом месяце недоработка ${Math.abs(deltaH)} ч.`;
-  }
-  return { headline, drift, week, rest, pause, plannedRest, factDays };
-}
-
 function renderStats() {
   const st = monthStats(view.year, view.month);
-  const trend = trendReport(view.year, view.month);
   return `
     <section class="glass">
       <div class="head">
         <h1>Статистика · ${MONTHS[view.month]} ${view.year}</h1>
         <div class="row">
-          <button class="btn" type="button" data-act="year" data-delta="-1">‹ год</button>
           <button class="btn" type="button" data-act="month" data-month="${(view.month + 11) % 12}">‹</button>
           <button class="btn" type="button" data-act="month" data-month="${(view.month + 1) % 12}">›</button>
-          <button class="btn" type="button" data-act="year" data-delta="1">год ›</button>
           <button class="btn primary" type="button" data-act="pdf">Скачать PDF</button>
         </div>
       </div>
-      <p class="sub">${esc(trend.headline)}</p>
-      <p class="sub">${esc(trend.drift)}</p>
       <div class="stat-grid">
         <div class="stat-card"><div class="label">Смен</div><div class="value">${st.shifts}</div></div>
-        <div class="stat-card"><div class="label">Часов по статусу</div><div class="value">${st.hours}</div></div>
+        <div class="stat-card"><div class="label">Часов</div><div class="value">${st.hours}</div></div>
         <div class="stat-card"><div class="label">Соблюдение графика</div><div class="value">${st.compliance}%</div></div>
         <div class="stat-card"><div class="label">Больничные</div><div class="value">${st.sick}</div></div>
         <div class="stat-card"><div class="label">Отпуска</div><div class="value">${st.vacation}</div></div>
         <div class="stat-card"><div class="label">Отгулы</div><div class="value">${st.timeoff}</div></div>
-        <div class="stat-card"><div class="label">Отдых, мин</div><div class="value">${trend.rest}</div><div class="sub">план ${trend.plannedRest}</div></div>
-        <div class="stat-card"><div class="label">Пауза, мин</div><div class="value">${trend.pause}</div><div class="sub">не входит в работу</div></div>
       </div>
-      <p class="sub" style="margin-top:14px">Средняя длина смены по дням недели: ${esc(trend.week || "нет")}</p>
-      <p class="sub">По графику рабочих дней: ${st.scheduledWork}, смен со статусом работы: ${st.actualWork}, закрыто фактом: ${trend.factDays}</p>
+      <p class="sub" style="margin-top:14px">По графику рабочих дней: ${st.scheduledWork}, фактически смен: ${st.actualWork}</p>
     </section>
   `;
 }
@@ -718,6 +547,8 @@ function renderVacation() {
   const v = accrueVacation(state);
   const balance = Number(v.balance) || 0;
   const blocks = Array.isArray(v.blocks) ? v.blocks : [];
+  const plan = yearVacationPlan(view.year);
+  const labels = ["14 дней", "7 дней", "7 дней"];
   return `
     <section class="glass">
       <div class="head"><h1>Отпуска · ${view.year}</h1></div>
@@ -730,20 +561,12 @@ function renderVacation() {
         <input data-k="vbal" type="number" step="0.01" value="${balance}" style="width:100px">
         <button class="btn" type="button" data-act="vac-save-bal">Сохранить</button>
       </div>
-      <p class="sub">1-го числа каждого месяца к остатку добавляется 2,33 дня. Предложения учитывают текущий остаток. Январь и ноябрь закрыты.</p>
-      <div class="section-title">Предложения на ${view.year}</div>
-      ${(() => {
-        const offer = vacationOffers(view.year, balance, vacPage);
-        if (!offer.packs.length) return `<p class="sub">Остатка не хватает даже на 2 дня или год закрыт.</p>`;
-        return offer.packs
-          .map(
-            (pack, i) =>
-              `<div class="suggest">${pack.map((s) => `${s.days} дн. · ${esc(s.from)} → ${esc(s.to)} · ${s.workDays} раб.`).join("<br>")}
-                <button class="btn" type="button" data-act="vac-pack" data-i="${i}">Выбрать</button>
-              </div>`,
-          )
-          .join("") + (offer.more ? `<button class="btn" type="button" data-act="vac-more">Ещё</button>` : `<p class="sub">Других вариантов нет.</p>`);
-      })()}
+      <p class="sub">На год: один отпуск 14 дней и два по 7. Январь и ноябрь закрыты.</p>
+      <div class="section-title">План на ${view.year}</div>
+      ${plan.length
+        ? plan.map((s, i) => `<div class="suggest"><b>${labels[i] || ""}</b> · ${esc(s.from)} → ${esc(s.to)} · ${s.workDays} раб. дн.</div>`).join("")
+          + `<button class="btn primary" type="button" data-act="vac-plan" data-year="${view.year}">Применить план</button>`
+        : `<p class="sub">Не удалось собрать план без января и ноября.</p>`}
       <div class="section-title">Запланированные блоки</div>
       ${
         blocks.length
@@ -767,19 +590,12 @@ function renderVacation() {
 
 function renderUsers() {
   const users = state.users || [];
-  const accounts = accountList.map((a) => `<div class="user-row"><div class="avatar">${esc((a.name || a.login || "?").slice(0, 1).toUpperCase())}</div><div style="flex:1"><b>${esc(a.name || a.login)}</b><div class="sub">${esc(a.login)}${a.admin ? " · администратор" : ""}</div></div>${a.admin ? "" : `<button class="icon-btn" type="button" data-act="acc-del" data-login="${esc(a.login)}">×</button>`}</div>`).join("");
   return `
     <section class="glass">
-      <div class="head"><h1>Доступ к сайту</h1></div>
-      ${me.admin ? `<div class="row">
-          <input data-k="alogin" type="text" placeholder="Логин" autocomplete="off">
-          <input data-k="aname" type="text" placeholder="Имя">
-          <input data-k="apass" type="password" placeholder="Пароль" autocomplete="new-password">
-          <button class="btn primary" type="button" data-act="acc-add">Дать доступ</button>
-        </div>` : `<p class="sub">Добавлять логины может только администратор. Вы вошли как ${esc(me.user || "—")}.</p>`}
-      <div class="stack" style="margin-top:12px">${accounts || `<p class="sub">Список загружается…</p>`}</div>
-      <div class="section-title">Имена в графике</div>
-      <div class="row"><button class="btn" type="button" data-act="user-add">+ Имя</button></div>
+      <div class="head">
+        <h1>Пользователи</h1>
+        <button class="btn primary" type="button" data-act="user-add">+ Добавить</button>
+      </div>
       <div class="stack">
         ${users
           .map((u) => {
@@ -822,27 +638,28 @@ function renderSettings() {
           <option value="false" ${!state.anchorWork ? "selected" : ""}>Якорь = выходной</option>
         </select>
       </div>
-      <div class="section-title">Шаблон перерывов</div>
+      <div class="section-title">Перерывы смены</div>
+      <p class="sub">Всегда 4 перерыва: три по 10 минут и обед 30 минут. Авторасстановка и обучение времени сохранены.</p>
       <div class="row">
         <label class="chip ${state.learnEnabled ? "on" : ""}" style="cursor:pointer">
-          <input data-act="learn" type="checkbox" ${state.learnEnabled ? "checked" : ""} style="margin-right:6px">Обучение
+          <input data-act="learn" type="checkbox" ${state.learnEnabled ? "checked" : ""} style="margin-right:6px">Обучение времени
         </label>
-        <button class="btn" type="button" data-act="addtpl">+ Шаблон</button>
-        ${canApply ? `<button class="btn primary" type="button" data-act="apply">В шаблон</button>` : ""}
+        ${canApply ? `<button class="btn primary" type="button" data-act="apply">Применить время</button>` : ""}
         <button class="btn" type="button" data-act="forget">Стереть память</button>
-        <button class="btn danger" type="button" data-act="reset-tpl">Сброс</button>
+        <button class="btn danger" type="button" data-act="reset-tpl">Сбросить время</button>
       </div>
       <div class="stack">${state.breaks
         .map((item) => {
           const insight = learned[item.id];
+          const durationLabel = item.kind === "lunch" ? "30 минут" : "10 минут";
           return `<div>
             <div class="row">
-              <input data-k="tname" data-id="${esc(item.id)}" type="text" value="${esc(item.name)}">
-              <input data-k="tat" data-id="${esc(item.id)}" type="number" min="0" max="100" value="${item.at}">
-              <input data-k="tmin" data-id="${esc(item.id)}" type="number" min="1" max="180" value="${item.minutes}">
-              <button class="icon-btn" type="button" data-act="deltpl" data-id="${esc(item.id)}">×</button>
+              <div style="flex:1;min-width:120px"><b>${esc(item.name)}</b><div class="sub">${durationLabel}</div></div>
+              <label class="sub" style="min-width:120px">Положение, %
+                <input data-k="tat" data-id="${esc(item.id)}" type="number" min="0" max="100" value="${item.at}">
+              </label>
             </div>
-            <div class="sub">${item.kind === "lunch" ? "Обед" : "Перерыв"} · авто ${esc(insight?.suggestedClock || "")} · ${esc(insight?.text || "")}</div>
+            <div class="sub">Авто ${esc(insight?.suggestedClock || "")} · ${esc(insight?.text || "")}</div>
           </div>`;
         })
         .join("")}</div>
@@ -952,37 +769,31 @@ root.addEventListener("click", (event) => {
   if (act === "page") {
     page = btn.dataset.page;
     render();
-    if (page === "users") loadAccounts();
   } else if (act === "pick") {
     selected = btn.dataset.date;
     render();
   } else if (act === "today") {
-    const msk = moscowNow();
-    today = msk.iso;
+    const now = new Date();
+    today = formatDate(now);
     selected = today;
-    view = { year: Number(msk.iso.slice(0, 4)), month: Number(msk.iso.slice(5, 7)) - 1 };
-    render();
-  } else if (act === "year") {
-    view = { ...view, year: Math.min(2036, Math.max(2024, view.year + Number(btn.dataset.delta || 0))) };
+    view = { year: now.getFullYear(), month: now.getMonth() };
     render();
   } else if (act === "month") {
     view = { ...view, month: Number(btn.dataset.month) };
     render();
-  } else if (act === "punch") {
-    punch(btn.dataset.date, btn.dataset.kind);
+  } else if (act === "year-prev" || act === "year-next") {
+    view = { ...view, year: view.year + (act === "year-next" ? 1 : -1) };
+    selected = null;
+    render();
+    if (holidayYear !== view.year) syncHolidays(view.year);
   } else if (act === "status" && selected) {
     commit(reduceStatus(state, selected, btn.dataset.status));
   } else if (act === "learn") {
     commit(reducePatch(state, { learnEnabled: !state.learnEnabled }));
-  } else if (act === "addtpl") commit(reduceAddTemplate(state));
-  else if (act === "deltpl") commit(reduceRemoveTemplate(state, btn.dataset.id));
-  else if (act === "apply") commit(reduceApplyLearning(state), "Привычки записаны в шаблон.");
+  } else if (act === "apply") commit(reduceApplyLearning(state), "Положения перерывов обновлены.");
   else if (act === "forget") commit({ ...state, learning: {} }, "Память стёрта.");
   else if (act === "reset-tpl") commit(reduceResetTemplate(state), "Шаблон сброшен.");
-  else if (act === "addbreak" && selected) {
-    const result = reduceAddDayBreak(state, selected);
-    if (result) commit(result.state, result.message);
-  } else if (act === "auto" && selected) commit(reduceResetDayBreaks(state, selected), "Авторасстановка.");
+  else if (act === "auto" && selected) commit(reduceResetDayBreaks(state, selected), "Авторасстановка.");
   else if (act === "backup") {
     const blob = new Blob([makeBackup(state)], { type: "application/json" });
     const a = document.createElement("a");
@@ -1075,40 +886,17 @@ root.addEventListener("click", (event) => {
     let balance = Number(v.balance) || 0;
     if (removed) balance = Math.round((balance + (removed.workDays || 0)) * 100) / 100;
     commit({ ...state, vacation: { ...v, balance, blocks } });
-  } else if (act === "vac-more") {
-    vacPage += 1;
-    render();
-  } else if (act === "vac-pack") {
-    const offer = vacationOffers(view.year, accrueVacation(state).balance, vacPage);
-    const pack = offer.packs[Number(btn.dataset.i)];
-    if (!pack) return;
-    const blocks = pack.map((s) => ({ from: s.from, to: s.to, workDays: s.workDays, days: s.days }));
+  } else if (act === "vac-plan") {
+    const plan = yearVacationPlan(Number(btn.dataset.year) || view.year);
+    if (plan.length < 3) {
+      note("План 14+7+7 не собрался");
+      return;
+    }
+    const blocks = plan.map((s) => ({ from: s.from, to: s.to, workDays: s.workDays, days: s.days }));
     const v = accrueVacation(state);
-    const used = blocks.reduce((sum, b) => sum + b.days, 0);
+    const used = blocks.reduce((sum, b) => sum + b.workDays, 0);
     const balance = Math.round(((Number(v.balance) || 0) - used) * 100) / 100;
-    commit({ ...state, vacation: { ...v, balance, blocks } }, "Отпуск записан");
-  } else if (act === "acc-add") {
-    const login = root.querySelector('[data-k="alogin"]')?.value?.trim() || "";
-    const name = root.querySelector('[data-k="aname"]')?.value?.trim() || login;
-    const pass = root.querySelector('[data-k="apass"]')?.value || "";
-    fetch("/api/wfm/accounts", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ login, name, pass }),
-    }).then(async (res) => {
-      if (!res.ok) {
-        note("Не удалось добавить доступ");
-        return;
-      }
-      note("Доступ выдан");
-      loadAccounts();
-    });
-  } else if (act === "acc-del") {
-    fetch("/api/wfm/accounts", {
-      method: "DELETE",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ login: btn.dataset.login }),
-    }).then(() => loadAccounts());
+    commit({ ...state, vacation: { ...v, balance, blocks } }, "План 14+7+7 записан");
   } else if (act === "notify-ask") {
     if (!("Notification" in window)) {
       note("Браузер не умеет уведомления — включите Telegram");
@@ -1139,11 +927,8 @@ root.addEventListener("change", (event) => {
   else if (key === "anchor") commit(reducePatch(state, { anchor: input.value }));
   else if (key === "anchorWork") commit(reducePatch(state, { anchorWork: input.value === "true" }));
   else if (key === "schedule") commit(reducePatch(state, { schedule: input.value === "5/2" ? "5/2" : "2/2" }));
-  else if (key === "tname") commit(reduceTemplate(state, input.dataset.id, { name: input.value }));
   else if (key === "tat")
     commit(reduceTemplate(state, input.dataset.id, { at: Math.max(0, Math.min(100, Number(input.value) || 0)) }));
-  else if (key === "tmin")
-    commit(reduceTemplate(state, input.dataset.id, { minutes: Math.max(1, Math.min(180, Number(input.value) || 10)) }));
   else if (key === "dstart" && selected) {
     const day = resolveDay(state, selected);
     commit(reduceDayClock(state, selected, input.value, day.end));
@@ -1389,6 +1174,7 @@ async function boot() {
     state = { ...state, vacation: v };
   }
   render();
+  syncHolidays(view.year);
   if (mode === "server") checkUpdate();
 }
 

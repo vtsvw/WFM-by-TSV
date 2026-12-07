@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -191,9 +192,9 @@ func defaultStateJSON() json.RawMessage {
   "anchorWork": true,
   "learnEnabled": true,
   "breaks": [
-    {"id":"b1","name":"Перерыв 1","kind":"rest","at":16,"minutes":15},
+    {"id":"b1","name":"Перерыв 1","kind":"rest","at":16,"minutes":10},
     {"id":"lunch","name":"Обед","kind":"lunch","at":50,"minutes":30},
-    {"id":"b2","name":"Перерыв 2","kind":"rest","at":75,"minutes":15},
+    {"id":"b2","name":"Перерыв 2","kind":"rest","at":75,"minutes":10},
     {"id":"b3","name":"Перерыв 3","kind":"rest","at":90,"minutes":10}
   ],
   "learning": {},
@@ -495,6 +496,35 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleHolidaySource(w http.ResponseWriter, r *http.Request) {
+	year := r.URL.Query().Get("year")
+	if len(year) != 4 {
+		http.Error(w, "invalid year", http.StatusBadRequest)
+		return
+	}
+	url := "https://www.consultant.ru/law/ref/calendar/proizvodstvennye/"
+	if year != "2026" {
+		url += year + "/"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req.Header.Set("User-Agent", "Mozilla/5.0 WFM-Calendar/1.4")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		http.Error(w, "ConsultantPlus unavailable", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		http.Error(w, "ConsultantPlus returned "+resp.Status, http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+}
+
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	st := s.state
@@ -573,6 +603,7 @@ func main() {
 	mux.HandleFunc("/api/login", srv.handleLogin)
 	mux.HandleFunc("/api/logout", srv.handleLogout)
 	mux.HandleFunc("/api/version", srv.handleVersion)
+	mux.HandleFunc("/api/holidays/source", srv.requireAuth(srv.handleHolidaySource))
 	mux.HandleFunc("/api/wfm/state", srv.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:

@@ -178,6 +178,14 @@ mkdir -p /usr/local/bin
 for cmd in wfm-start wfm-stop wfm-reboot wfm-backup wfm-update wfm-uninstall; do
   install -m 755 "$INSTALL_DIR/deploy/bin/$cmd" "/usr/local/bin/$cmd"
 done
+# Ежедневный бэкап в 03:15, хранить максимум 7 последних архивов.
+mkdir -p /root/wfm-backups
+chmod 700 /root/wfm-backups
+CRON_LINE="15 3 * * * WFM_DATA=${DATA_DIR} WFM_BACKUP_DIR=/root/wfm-backups /bin/bash ${INSTALL_DIR}/deploy/backup.sh"
+( crontab -l 2>/dev/null | grep -vF "${INSTALL_DIR}/deploy/backup.sh" || true
+  echo "$CRON_LINE" ) | crontab -
+echo "Ежедневный бэкап: 03:15, хранение 7 архивов, уведомление об ошибке в Telegram."
+
 sleep 1
 
 if command -v ufw >/dev/null 2>&1; then

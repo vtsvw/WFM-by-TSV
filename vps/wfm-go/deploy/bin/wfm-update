@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Пересобирает WFM, не трогая данные (/root/.wfm) и пароль.
 # wfm-update
-# wfm-update /path/to/wfm-go-1.0.2.zip
+# wfm-update /path/to/wfm-go-1.4-f.zip
 set -euo pipefail
 if [[ $EUID -ne 0 ]]; then
   echo "Нужен root: sudo wfm-update" >&2

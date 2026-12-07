@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"time"
 )
 
@@ -88,22 +89,85 @@ func isSecondPair(iso string, st nState) bool {
 
 func plannedBreaks(st nState, iso string, dur int) []nBreak {
 	if d, ok := st.Days[iso]; ok && len(d.Breaks) > 0 {
-		return d.Breaks
+		return normalizeBreakSet(d.Breaks, dur, false)
 	}
-	out := make([]nBreak, 0, len(st.Breaks))
-	for _, t := range st.Breaks {
-		min := t.Minutes
-		if min <= 0 {
-			min = 10
-		}
-		off := int(t.At / 100 * float64(dur))
-		if off < 0 {
-			off = 0
-		}
-		if off > dur-min {
-			off = dur - min
-		}
-		out = append(out, nBreak{ID: t.ID, Name: t.Name, Kind: t.Kind, Offset: off, Minutes: min})
+	return normalizeBreakSet(st.Breaks, dur, true)
+}
+
+// normalizeBreakSet keeps the same v1.0.3 percentage positions while enforcing
+// the fixed-break contract: three 10-minute breaks and one 30-minute lunch.
+func normalizeBreakSet(in []nBreak, dur int, fromPercent bool) []nBreak {
+	defaults := []nBreak{
+		{ID: "b1", Name: "Перерыв 1", Kind: "rest", At: 16, Minutes: 10},
+		{ID: "lunch", Name: "Обед", Kind: "lunch", At: 50, Minutes: 30},
+		{ID: "b2", Name: "Перерыв 2", Kind: "rest", At: 75, Minutes: 10},
+		{ID: "b3", Name: "Перерыв 3", Kind: "rest", At: 90, Minutes: 10},
 	}
-	return out
+	used := make(map[int]bool, len(in))
+	restIndexes := make([]int, 0, len(in))
+	for i, item := range in {
+		if item.Kind != "lunch" {
+			restIndexes = append(restIndexes, i)
+		}
+	}
+	sort.SliceStable(restIndexes, func(i, j int) bool {
+		return in[restIndexes[i]].Offset < in[restIndexes[j]].Offset
+	})
+	nextRest := 0
+	out := make([]nBreak, 0, len(defaults))
+	for _, slot := range defaults {
+		index := -1
+		for i, item := range in {
+			if !used[i] && item.ID != "" && item.ID == slot.ID {
+				index = i
+				break
+			}
+		}
+		if index < 0 && slot.Kind == "lunch" {
+			for i, item := range in {
+				if !used[i] && item.Kind == "lunch" {
+					index = i
+					break
+				}
+			}
+		}
+		if index < 0 && slot.Kind == "rest" {
+			for nextRest < len(restIndexes) {
+				candidate := restIndexes[nextRest]
+				nextRest++
+				if !used[candidate] {
+					index = candidate
+					break
+				}
+			}
+		}
+
+		item := slot
+		if index >= 0 {
+			used[index] = true
+			source := in[index]
+			if source.ID != "" {
+				item.ID = source.ID
+			}
+			if fromPercent {
+				item.Offset = int(source.At / 100 * float64(dur))
+			} else {
+				item.Offset = source.Offset
+			}
+		} else {
+			item.Offset = int(slot.At / 100 * float64(dur))
+		}
+		item.Minutes = slot.Minutes
+		item.Name = slot.Name
+		item.Kind = slot.Kind
+		if item.Offset < 0 {
+			item.Offset = 0
+		}
+		if item.Offset > dur-item.Minutes {
+			item.Offset = max(0, dur-item.Minutes)
+		}
+		out = append(out, item)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Offset < out[j].Offset })
+	return pushBreaks(out, dur)
 }

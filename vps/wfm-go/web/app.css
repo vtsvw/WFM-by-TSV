@@ -430,3 +430,16 @@ a { color: var(--accent); }
 }
 .live-mini b { font-size: 20px; }
 .live-mini span { color: var(--muted); font-size: 13px; }
+
+/* Calendar year navigation and Russian public holiday marker */
+.calendar-title { display:flex; align-items:center; gap:8px; }
+.calendar-title h1 { white-space:nowrap; }
+.year-nav { min-width:34px; padding:6px 10px; font-size:20px; line-height:1; }
+.cell.holiday .num { width:27px; height:27px; border:2px solid #facc15; border-radius:50%; justify-content:center; color:#fde68a; }
+.cell.holiday .tag { color:#facc15; }
+@media (max-width:420px) { .calendar-title { gap:4px; } .calendar-title h1 { font-size:16px; } .year-nav { min-width:30px; padding:5px 8px; } }
+
+.cell .tag { display:flex; flex-direction:column; align-items:center; gap:1px; line-height:1.15; }
+.cell .holiday-name { color:#facc15; }
+.cell .day-label { color:var(--muted); }
+.cell.work .day-label { color:#86efac; }
