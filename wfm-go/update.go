@@ -249,6 +249,11 @@ func startSelfUpdate(tag, expectedVersion string, cfg Config) error {
 	script := fmt.Sprintf(`#!/usr/bin/env bash
 set -Eeuo pipefail
 export PATH="/usr/local/go/bin:${PATH}"
+export HOME="${HOME:-/root}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
+export GOCACHE="${GOCACHE:-${XDG_CACHE_HOME}/go-build}"
+export GOPATH="${GOPATH:-${HOME}/go}"
+mkdir -p "$GOCACHE" "$GOPATH"
 DATA_DIR=%q
 BIN=%q
 BACKUP=%q
