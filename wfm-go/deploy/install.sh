@@ -6,26 +6,19 @@ if [[ "${1:-}" != "--local" ]]; then
   [[ $EUID -eq 0 ]] || { echo "Запустите от root: curl ... | sudo bash" >&2; exit 1; }
   for tool in curl unzip python3; do command -v "$tool" >/dev/null 2>&1 || { echo "Не найдена команда $tool" >&2; exit 1; }; done
   BOOT_TMP="$(mktemp -d)"
-  RELEASE_JSON="$BOOT_TMP/release.json"
-  curl -fsSL --connect-timeout 15 --max-time 45 -A "WFM-by-TSV-installer" "https://api.github.com/repos/vtsvw/WFM-by-TSV/releases/latest" -o "$RELEASE_JSON"
-  TAG="$(python3 - "$RELEASE_JSON" <<'PY'
-import json,sys
-d=json.load(open(sys.argv[1],encoding="utf-8"))
-if d.get("draft") or d.get("prerelease"): raise SystemExit("Последний релиз не стабильный")
-print(d.get("tag_name",""))
-PY
-)"
-  [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || { echo "Некорректный тег релиза: $TAG" >&2; rm -rf "$BOOT_TMP"; exit 1; }
-  echo "Загружаю WFM $TAG…" 
-  curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/${TAG}.zip" -o "$BOOT_TMP/source.zip"
+  trap 'rm -rf "$BOOT_TMP"' EXIT
+  echo "Загружаю исходники WFM из основной ветки GitHub…"
+  curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/heads/main.zip" -o "$BOOT_TMP/source.zip"
   mkdir -p "$BOOT_TMP/source"
   unzip -q "$BOOT_TMP/source.zip" -d "$BOOT_TMP/source"
   LOCAL_INSTALLER="$(find "$BOOT_TMP/source" -type f -path '*/deploy/install.sh' -print -quit)"
   [[ -n "$LOCAL_INSTALLER" ]] || { echo "В архиве не найден deploy/install.sh" >&2; rm -rf "$BOOT_TMP"; exit 1; }
-  WFM_INSTALL_LOCAL=1 WFM_SOURCE_ARCHIVE="$BOOT_TMP/source.zip" bash "$LOCAL_INSTALLER" --local
-  RC=$?
-  rm -rf "$BOOT_TMP"
-  exit "$RC"
+  if WFM_INSTALL_LOCAL=1 WFM_SOURCE_ARCHIVE="$BOOT_TMP/source.zip" bash "$LOCAL_INSTALLER" --local; then
+    exit 0
+  else
+    RC=$?
+    exit "$RC"
+  fi
 fi
 shift
 APP_VERSION="1.6.4"
@@ -60,7 +53,7 @@ if [[ -f "/root/.wfm/config.json" || -f "/root/.wfm/state.json" ]] || systemctl 
   ARCHIVE="${WFM_SOURCE_ARCHIVE:-}"
   if [[ -z "$ARCHIVE" || ! -f "$ARCHIVE" ]]; then echo "Существующая установка обнаружена, архив релиза не найден. Данные не изменены." >&2; exit 1; fi
   echo "Обнаружена существующая WFM — выполняю обновление с сохранением данных…"
-  exec bash "$SRC_DIR/deploy/bin/wfm-update" "$ARCHIVE"
+  if bash "$SRC_DIR/deploy/bin/wfm-update" "$ARCHIVE"; then exit 0; else exit $?; fi
 fi
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
