@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Пересобирает WFM, не трогая данные (/root/.wfm) и пароль.
+# wfm-update
+# wfm-update /path/to/wfm-go-1.4-f.zip
+set -euo pipefail
+if [[ $EUID -ne 0 ]]; then
+  echo "Нужен root: sudo wfm-update" >&2
+  exit 1
+fi
+export PATH="/usr/local/go/bin:${PATH:-}"
+INSTALL_DIR="/opt/wfm"
+if [[ $# -ge 1 ]]; then
+  ZIP="$1"
+  if [[ ! -f "$ZIP" ]]; then
+    echo "Архив не найден: $ZIP" >&2
+    exit 1
+  fi
+  TMP="$(mktemp -d)"
+  unzip -q -o "$ZIP" -d "$TMP"
+  SRC=""
+  while IFS= read -r d; do
+    if [[ -f "$d/main.go" && -f "$d/web/app.js" ]]; then SRC="$d"; break; fi
+  done < <(find "$TMP" -type d -path '*/vps/wfm-go' 2>/dev/null || true)
+  if [[ -z "$SRC" ]]; then
+    while IFS= read -r d; do
+      case "$d" in */artifacts/*) continue ;; esac
+      if [[ -f "$d/go.mod" && -f "$d/web/app.js" ]]; then SRC="$d"; break; fi
+    done < <(find "$TMP" -type f -name main.go -printf '%h\n' 2>/dev/null || true)
+  fi
+  if [[ -z "$SRC" ]]; then
+    echo "В архиве нет исходников WFM" >&2
+    exit 1
+  fi
+  mkdir -p "$INSTALL_DIR"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a --delete --exclude wfm "$SRC/" "$INSTALL_DIR/"
+  else
+    cp -a "$SRC/." "$INSTALL_DIR/"
+  fi
+  rm -rf "$TMP"
+fi
+if [[ ! -f "$INSTALL_DIR/main.go" ]]; then
+  echo "Нет исходников в $INSTALL_DIR. Укажите zip: wfm-update /path/file.zip" >&2
+  exit 1
+fi
+cd "$INSTALL_DIR"
+go build -o "$INSTALL_DIR/wfm" .
+systemctl restart wfm
+echo "WFM обновлён, данные сохранены."
+systemctl --no-pager --lines=5 status wfm
