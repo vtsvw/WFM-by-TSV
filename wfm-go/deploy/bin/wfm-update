@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Безопасная пересборка WFM без потери данных (/root/.wfm) и пароля.
+# wfm-update /path/to/WFM-by-TSV-1.6.3-fixed.zip
+set -Eeuo pipefail
+if [[ $EUID -ne 0 ]]; then
+  echo "Нужен root: sudo wfm-update" >&2
+  exit 1
+fi
+export PATH="/usr/local/go/bin:${PATH:-}"
+INSTALL_DIR="${WFM_INSTALL_DIR:-/opt/wfm}"
+DATA_DIR="${WFM_DATA:-/root/.wfm}"
+TMP=""
+if [[ $# -ge 1 ]]; then
+  ZIP="$1"
+  if [[ ! -f "$ZIP" ]]; then
+    echo "Архив не найден: $ZIP" >&2
+    exit 1
+  fi
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  unzip -q "$ZIP" -d "$TMP"
+  MAIN="$(find "$TMP" -type f -name main.go -print -quit)"
+  if [[ -z "$MAIN" ]]; then
+    echo "В архиве нет исходников WFM" >&2
+    exit 1
+  fi
+  SRC="${MAIN%/main.go}"
+  if [[ ! -f "$SRC/go.mod" ]]; then
+    echo "В архиве нет go.mod рядом с main.go" >&2
+    exit 1
+  fi
+  mkdir -p "$INSTALL_DIR" "$DATA_DIR"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a --delete --exclude wfm "$SRC/" "$INSTALL_DIR/"
+  else
+    find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 ! -name wfm -exec rm -rf {} +
+    cp -a "$SRC/." "$INSTALL_DIR/"
+  fi
+fi
+if [[ ! -f "$INSTALL_DIR/main.go" || ! -f "$INSTALL_DIR/go.mod" ]]; then
+  echo "Нет исходников в $INSTALL_DIR. Укажите zip: wfm-update /path/file.zip" >&2
+  exit 1
+fi
+cd "$INSTALL_DIR"
+NEW_BIN="$INSTALL_DIR/.wfm.new.$$"
+BACKUP="$DATA_DIR/wfm.previous"
+cleanup() { rm -f "$NEW_BIN"; }
+rollback() {
+  rc=$?
+  if [[ "${SWAPPED:-0}" == "1" && -f "$BACKUP" ]]; then
+    cp -a "$BACKUP" "$INSTALL_DIR/.wfm.rollback.$$"
+    mv -f "$INSTALL_DIR/.wfm.rollback.$$" "$INSTALL_DIR/wfm"
+    systemctl restart wfm || true
+  fi
+  cleanup
+  exit "$rc"
+}
+trap cleanup EXIT
+trap rollback ERR
+
+echo "Сборка новой версии во временный файл..."
+go build -trimpath -o "$NEW_BIN" .
+chmod 0755 "$NEW_BIN"
+if [[ -f "$INSTALL_DIR/wfm" ]]; then cp -a "$INSTALL_DIR/wfm" "$BACKUP"; fi
+# Атомарная замена в пределах /opt/wfm; работающий бинарник не перезаписывается.
+mv -f "$NEW_BIN" "$INSTALL_DIR/wfm"
+SWAPPED=1
+systemctl restart wfm
+EXPECTED_VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\1/p' main.go | head -n 1)"
+PORT="9091"
+if [[ -f "$DATA_DIR/config.json" ]]; then
+  PORT="$(sed -nE 's/.*"port"[[:space:]]*:[[:space:]]*"([0-9]+)".*/\1/p' "$DATA_DIR/config.json" | head -n 1 || true)"
+  PORT="${PORT:-9091}"
+fi
+SCHEME="http"
+if grep -q '"tlsCert"' "$DATA_DIR/config.json" 2>/dev/null && grep -q '"tlsKey"' "$DATA_DIR/config.json" 2>/dev/null; then SCHEME="https"; fi
+HEALTHY=0
+for _ in $(seq 1 30); do
+  if curl -kfsS --connect-timeout 2 --max-time 3 "${SCHEME}://127.0.0.1:${PORT}/api/version" 2>/dev/null | grep -Fq "\"version\":\"${EXPECTED_VERSION}\""; then
+    HEALTHY=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$HEALTHY" != "1" ]]; then
+  echo "Новая версия не прошла проверку запуска; будет выполнен откат" >&2
+  false
+fi
+SWAPPED=0
+trap - ERR
+cleanup
+trap - EXIT
+echo "WFM обновлён, данные и пароль сохранены."
+systemctl --no-pager --lines=5 status wfm
