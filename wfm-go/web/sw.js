@@ -1,4 +1,4 @@
-const CACHE = "wfm-1.6.4";
+const CACHE = "wfm-1.6.5";
 const FILES = ["/", "/index.html", "/app.css", "/app.js", "/engine.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {

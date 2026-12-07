@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.6.4"
+const AppVersion = "1.6.5"
 
 //go:embed web/*
 var webRoot embed.FS
@@ -336,7 +336,7 @@ func (s *Server) handleLoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(loginHTML))
+	_, _ = w.Write([]byte(strings.ReplaceAll(loginHTML, "__WFM_VERSION__", AppVersion)))
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -725,7 +725,7 @@ const loginHTML = `<!doctype html>
         <button type="submit" id="btn">Войти</button>
         <div class="err" id="err">Неверный логин или пароль</div>
       </form>
-      <div class="ver">Версия: 1.6.4</div>
+      <div class="ver">Версия: __WFM_VERSION__</div>
     </div>
   </div>
   <script>

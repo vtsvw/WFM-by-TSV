@@ -30,7 +30,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.6.3";
+const VERSION = "1.6.5";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
