@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $EUID -ne 0 ]]; then
+  echo "Нужен root: sudo wfm-uninstall --yes" >&2
+  exit 1
+fi
+if [[ "${1:-}" != "--yes" ]]; then
+  echo "Полное удаление WFM: служба, /opt/wfm, команды и данные /root/.wfm"
+  echo "Подтвердите: wfm-uninstall --yes"
+  exit 1
+fi
+systemctl disable --now wfm 2>/dev/null || true
+rm -f /etc/systemd/system/wfm.service
+systemctl daemon-reload
+rm -rf /opt/wfm /root/.wfm
+rm -f /usr/local/bin/wfm-start /usr/local/bin/wfm-stop /usr/local/bin/wfm-reboot \
+  /usr/local/bin/wfm-backup /usr/local/bin/wfm-update /usr/local/bin/wfm-uninstall
+echo "WFM удалён полностью."
