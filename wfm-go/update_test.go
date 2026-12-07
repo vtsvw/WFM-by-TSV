@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -61,5 +62,14 @@ func TestGeneratedUpdateScriptHasValidBashSyntax(t *testing.T) {
 	cmd := exec.Command("bash", "-n", script)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated updater script is invalid: %v\n%s", err, output)
+	}
+	scriptBytes, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{`export HOME="${HOME:-/root}"`, `export GOCACHE="${GOCACHE:-${XDG_CACHE_HOME}/go-build}"`, `mkdir -p "$GOCACHE" "$GOPATH"`} {
+		if !strings.Contains(string(scriptBytes), required) {
+			t.Errorf("generated updater script is missing %q", required)
+		}
 	}
 }
