@@ -1,0 +1,195 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const githubRepo = "vtsvw/WFM-by-TSV"
+
+var tagRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
+
+type updateInfo struct {
+	Current   string `json:"current"`
+	Latest    string `json:"latest"`
+	Tag       string `json:"tag"`
+	Available bool   `json:"available"`
+	Repo      string `json:"repo"`
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	info, err := fetchUpdate()
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprintf(w, `{"error":%q,"current":%q}`, err.Error(), AppVersion)
+		return
+	}
+	b, _ := json.Marshal(info)
+	_, _ = w.Write(b)
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	info, err := fetchUpdate()
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = fmt.Fprintf(w, `{"error":%q}`, err.Error())
+		return
+	}
+	if !info.Available {
+		_, _ = w.Write([]byte(`{"ok":true,"started":false,"message":"Установлена последняя версия"}`))
+		return
+	}
+	if err := startSelfUpdate(info.Tag); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprintf(w, `{"error":%q}`, err.Error())
+		return
+	}
+	_, _ = fmt.Fprintf(w, `{"ok":true,"started":true,"latest":%q}`, info.Latest)
+}
+
+func fetchUpdate() (updateInfo, error) {
+	info := updateInfo{Current: AppVersion, Repo: "https://github.com/" + githubRepo}
+	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/"+githubRepo+"/releases/latest", nil)
+	if err != nil {
+		return info, err
+	}
+	req.Header.Set("User-Agent", "WFM-by-TSV")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return info, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode >= 300 {
+		return info, fmt.Errorf("github %s", resp.Status)
+	}
+	var rel struct {
+		TagName string `json:"tag_name"`
+		Name    string `json:"name"`
+	}
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return info, err
+	}
+	tag := strings.TrimSpace(rel.TagName)
+	if tag == "" {
+		tag = strings.TrimSpace(rel.Name)
+	}
+	info.Tag = tag
+	info.Latest = strings.TrimPrefix(strings.TrimPrefix(tag, "v"), "V")
+	if info.Latest == "" {
+		info.Latest = tag
+	}
+	info.Available = versionNewer(info.Latest, AppVersion)
+	return info, nil
+}
+
+func versionNewer(latest, current string) bool {
+	a, b := versionParts(latest), versionParts(current)
+	n := len(a)
+	if len(b) > n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		av, bv := 0, 0
+		if i < len(a) {
+			av = a[i]
+		}
+		if i < len(b) {
+			bv = b[i]
+		}
+		if av != bv {
+			return av > bv
+		}
+	}
+	return false
+}
+
+func versionParts(s string) []int {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+	var parts []int
+	n := -1
+	flush := func() {
+		if n >= 0 {
+			parts = append(parts, n)
+			n = -1
+		}
+	}
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			if n < 0 {
+				n = 0
+			}
+			n = n*10 + int(r-'0')
+			continue
+		}
+		if r == '.' {
+			flush()
+			continue
+		}
+		flush()
+		break
+	}
+	flush()
+	return parts
+}
+
+func startSelfUpdate(tag string) error {
+	if !tagRe.MatchString(tag) {
+		return fmt.Errorf("некорректный тег релиза")
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	bin, err = filepath.EvalSymlinks(bin)
+	if err != nil {
+		return err
+	}
+	dir := dataDir()
+	scriptPath := filepath.Join(dir, "apply-update.sh")
+	url := "https://github.com/" + githubRepo + "/archive/refs/tags/" + tag + ".zip"
+	script := fmt.Sprintf(`#!/bin/bash
+set -euo pipefail
+export PATH="/usr/local/go/bin:${PATH}"
+sleep 1
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+curl -fsSL -A "WFM-by-TSV" -o "$TMP/src.zip" %q
+unzip -q -o "$TMP/src.zip" -d "$TMP/src"
+SRC="$(find "$TMP/src" -type f -name main.go -printf '%%h\n' | head -n 1)"
+if [[ -z "$SRC" ]]; then
+  echo "В релизе нет исходников" >&2
+  exit 1
+fi
+cd "$SRC"
+go build -o %q .
+systemctl restart wfm
+`, url, bin)
+	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+		return err
+	}
+	unit := fmt.Sprintf("wfm-update-%d", time.Now().Unix())
+	cmd := exec.Command("systemd-run", "--unit="+unit, "--collect", "bash", scriptPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("systemd-run: %v %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
