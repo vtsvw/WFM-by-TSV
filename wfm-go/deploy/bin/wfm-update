@@ -19,6 +19,16 @@ if [[ ${EUID} -ne 0 ]]; then
 fi
 
 export PATH="/usr/local/go/bin:${PATH:-}"
+if ! command -v go >/dev/null 2>&1; then
+  ARCH="$(uname -m)"
+  case "$ARCH" in x86_64) GOARCH=amd64 ;; aarch64|arm64) GOARCH=arm64 ;; *) echo "Неподдерживаемая архитектура Go: $ARCH" >&2; exit 1 ;; esac
+  GO_TMP="$(mktemp -d)"
+  curl -fsSL --retry 2 --connect-timeout 15 "https://go.dev/dl/go1.22.10.linux-${GOARCH}.tar.gz" -o "$GO_TMP/go.tgz"
+  rm -rf /usr/local/go
+  tar -C /usr/local -xzf "$GO_TMP/go.tgz"
+  rm -rf "$GO_TMP"
+  export PATH="/usr/local/go/bin:$PATH"
+fi
 INSTALL_DIR="${WFM_INSTALL_DIR:-/opt/wfm}"
 DATA_DIR="${WFM_DATA:-/root/.wfm}"
 SERVICE_NAME="${WFM_SERVICE_NAME:-wfm}"
@@ -129,6 +139,12 @@ for _ in $(seq 1 45); do
   sleep 1
 done
 [[ "$HEALTHY" == "1" ]] || { echo "Новая версия не прошла проверку /api/version" >&2; exit 1; }
+
+# Обновляем вспомогательные команды в /usr/local/bin, чтобы CLI не остался старой версии.
+mkdir -p /usr/local/bin
+for cmd in wfm-start wfm-stop wfm-reboot wfm-backup wfm-update wfm-uninstall; do
+  [[ -f "$INSTALL_DIR/deploy/bin/$cmd" ]] && install -m 755 "$INSTALL_DIR/deploy/bin/$cmd" "/usr/local/bin/$cmd"
+done
 
 BINARY_SWAPPED=0
 SOURCE_UPDATED=0
