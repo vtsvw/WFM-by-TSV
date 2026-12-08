@@ -369,7 +369,7 @@ func (s *Server) handleScopedStatePut(w http.ResponseWriter, r *http.Request) {
 	adminRevision++
 	s.rev = adminRevision
 	adminState["revision"], _ = json.Marshal(adminRevision)
-	if updated, marshalErr := json.Marshal(adminState); marshalErr == nil { s.state = updated; _ = s.persistState() }
+	if updated, marshalErr := json.Marshal(adminState); marshalErr == nil { s.state = updated; _ = s.persistState(); msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state}); go s.hub.broadcast(msg) }
 	s.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
