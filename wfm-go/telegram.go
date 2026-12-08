@@ -832,8 +832,22 @@ func tgDoc(token, chat, name string, data []byte, caption string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("document %s", resp.Status)
+	}
+	var result struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return fmt.Errorf("invalid Telegram response")
+	}
+	if !result.OK {
+		if result.Description == "" {
+			result.Description = "Telegram API error"
+		}
+		return fmt.Errorf("%s", result.Description)
 	}
 	return nil
 }
