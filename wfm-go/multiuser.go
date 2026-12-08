@@ -418,9 +418,20 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) 
 	s.peopleMu.Unlock()
 	s.mu.Lock()
 	var state map[string]json.RawMessage
-	_ = json.Unmarshal(s.state, &state)
+	if err := json.Unmarshal(s.state, &state); err != nil || state == nil {
+		s.mu.Unlock()
+		s.peopleMu.Lock(); delete(s.invites, hashKey); _ = s.saveInvitesLocked(); s.peopleMu.Unlock()
+		http.Error(w, "{\"error\":\"Не удалось обновить список сотрудников\"}", http.StatusInternalServerError)
+		return
+	}
 	var users []User
 	_ = json.Unmarshal(state["users"], &users)
+	if len(users) >= 40 {
+		s.mu.Unlock()
+		s.peopleMu.Lock(); delete(s.invites, hashKey); _ = s.saveInvitesLocked(); s.peopleMu.Unlock()
+		http.Error(w, "{\"error\":\"Достигнут лимит в 40 сотрудников\"}", http.StatusConflict)
+		return
+	}
 	users = append(users, User{ID:id, Name:body.Name, Role:body.Role, Active:false})
 	state["users"], _ = json.Marshal(users)
 	var revision int64
@@ -428,7 +439,19 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) 
 	revision++
 	s.rev = revision
 	state["revision"], _ = json.Marshal(revision)
-	if updated, err := json.Marshal(state); err == nil { s.state = updated; _ = s.persistState() }
+	updated, marshalErr := json.Marshal(state)
+	if marshalErr == nil {
+		s.state = updated
+		marshalErr = s.persistState()
+	}
+	if marshalErr != nil {
+		s.mu.Unlock()
+		s.peopleMu.Lock(); delete(s.invites, hashKey); _ = s.saveInvitesLocked(); s.peopleMu.Unlock()
+		http.Error(w, "{\"error\":\"Не удалось сохранить список сотрудников\"}", http.StatusInternalServerError)
+		return
+	}
+	msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state})
+	go s.hub.broadcast(msg)
 	s.mu.Unlock()
 	scheme := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") || strings.TrimSpace(s.cfg.Domain) != "" { scheme = "https" }
