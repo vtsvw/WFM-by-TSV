@@ -486,7 +486,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	meta.Revision++
 	s.rev = meta.Revision
 	obj["revision"], _ = json.Marshal(meta.Revision)
-	if updated, err := json.Marshal(obj); err == nil { s.state = updated; _ = s.persistState() }
+	if updated, err := json.Marshal(obj); err == nil { s.state = updated; _ = s.persistState(); msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state}); go s.hub.broadcast(msg) }
 	s.mu.Unlock()
 	if errAccounts != nil || errInvites != nil { http.Error(w, "{\"error\":\"Не удалось сохранить изменения пользователей\"}", http.StatusInternalServerError); return }
 	w.Header().Set("Content-Type", "application/json")
@@ -654,8 +654,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var meta struct { Revision int64 "json:\"revision\"" }
 	_ = json.Unmarshal(s.state, &meta)
 	meta.Revision++
+	s.rev = meta.Revision
 	obj["revision"], _ = json.Marshal(meta.Revision)
-	if updated, err := json.Marshal(obj); err == nil { s.state = updated; _ = s.persistState() }
+	if updated, err := json.Marshal(obj); err == nil { s.state = updated; _ = s.persistState(); msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state}); go s.hub.broadcast(msg) }
 	s.mu.Unlock()
 	if _, err := s.employeeState(account.ID, account.Name, account.Role); err != nil {
 		http.Error(w, "{\"error\":\"Учётная запись создана, но не удалось подготовить календарь. Обратитесь к администратору\"}", http.StatusInternalServerError)
