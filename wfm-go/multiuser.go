@@ -661,25 +661,63 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.peopleMu.Unlock()
+	rollback := func() {
+		s.peopleMu.Lock()
+		delete(s.accounts, account.ID)
+		s.invites[key] = invite
+		_ = s.saveAccountsLocked()
+		_ = s.saveInvitesLocked()
+		s.peopleMu.Unlock()
+		_ = os.Remove(employeeStatePath(s.dataDir, account.ID))
+	}
+	if _, err := s.employeeState(account.ID, account.Name, account.Role); err != nil {
+		rollback()
+		http.Error(w, "{\"error\":\"Не удалось подготовить личный календарь\"}", http.StatusInternalServerError)
+		return
+	}
 	s.mu.Lock()
+	oldState := append(json.RawMessage(nil), s.state...)
+	oldRevision := s.rev
 	var obj map[string]json.RawMessage
-	_ = json.Unmarshal(s.state, &obj)
+	if err := json.Unmarshal(s.state, &obj); err != nil || obj == nil {
+		s.mu.Unlock()
+		rollback()
+		http.Error(w, "{\"error\":\"Не удалось обновить список сотрудников\"}", http.StatusInternalServerError)
+		return
+	}
 	var users []User
 	_ = json.Unmarshal(obj["users"], &users)
-	for i := range users { if users[i].ID == account.ID { users[i].Active = true; users[i].Login = account.Login } }
+	found := false
+	for i := range users {
+		if users[i].ID == account.ID {
+			users[i].Active, users[i].Login = true, account.Login
+			found = true
+		}
+	}
+	if !found { users = append(users, User{ID:account.ID, Name:account.Name, Role:account.Role, Login:account.Login, Active:true}) }
 	obj["users"], _ = json.Marshal(users)
 	var meta struct { Revision int64 "json:\"revision\"" }
 	_ = json.Unmarshal(s.state, &meta)
 	meta.Revision++
 	s.rev = meta.Revision
 	obj["revision"], _ = json.Marshal(meta.Revision)
-	if updated, err := json.Marshal(obj); err == nil { s.state = updated; _ = s.persistState(); msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state}); go s.hub.broadcast(msg) }
-	s.mu.Unlock()
-	if _, err := s.employeeState(account.ID, account.Name, account.Role); err != nil {
-		http.Error(w, "{\"error\":\"Учётная запись создана, но не удалось подготовить календарь. Обратитесь к администратору\"}", http.StatusInternalServerError)
+	updated, marshalErr := json.Marshal(obj)
+	if marshalErr == nil {
+		s.state = updated
+		marshalErr = s.persistState()
+	}
+	if marshalErr != nil {
+		s.state, s.rev = oldState, oldRevision
+		s.mu.Unlock()
+		rollback()
+		http.Error(w, "{\"error\":\"Не удалось сохранить регистрацию\"}", http.StatusInternalServerError)
 		return
 	}
+	msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state})
+	go s.hub.broadcast(msg)
+	s.mu.Unlock()
 	s.createSession(w, r, SessionInfo{UserID:account.ID, Role:"employee", Name:account.Name, Login:account.Login})
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte("{\"ok\":true}"))
+}
 }
