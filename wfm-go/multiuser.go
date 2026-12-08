@@ -315,6 +315,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	_ = os.Remove(employeeStatePath(s.dataDir, id))
 	s.peopleMu.Unlock()
 	s.mu.Lock()
+	for token, session := range s.sessionInfo { if session.UserID == id { delete(s.sessionInfo, token); delete(s.sessions, token) } }
 	var obj map[string]json.RawMessage
 	_ = json.Unmarshal(s.state, &obj)
 	var users []User
