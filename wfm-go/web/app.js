@@ -30,7 +30,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.6.6";
+const VERSION = "1.6.7";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -45,6 +45,13 @@ let dragging = null;
 let flashTimer = null;
 let page = "schedule"; // schedule | stats | salary | vacation | settings | users
 let updateInfo = { available: false, latest: "", applying: false };
+let releaseNotesOpen = false;
+
+const RELEASE_NOTES = [
+  "После успешного обновления через сайт показывается окно «Что нового» с изменениями текущей версии.",
+  "Список изменений появляется только после обновления, при первом входе после него, и запоминается в этом браузере.",
+  "При обычной авторизации и при чистой установке окно с изменениями не появляется.",
+];
 let holidayYear = null;
 let holidays = {};
 
@@ -689,6 +696,41 @@ function updateLabel() {
   return "Проверка обновлений";
 }
 
+async function showReleaseNotesAfterUpdate() {
+  if (mode !== "server") return;
+  const seenKey = `wfm-release-notes-seen:${VERSION}`;
+  try {
+    if (localStorage.getItem(seenKey) === "1") return;
+    const response = await fetch(`/api/wfm/update/status?t=${Date.now()}`, { cache: "no-store" });
+    if (!response.ok) return;
+    const status = await response.json();
+    // Статус создаётся только механизмом обновления из веб-интерфейса.
+    if (status.status !== "success" || status.version !== VERSION) return;
+    localStorage.setItem(seenKey, "1");
+    releaseNotesOpen = true;
+    render();
+  } catch {
+    // Если браузер не разрешает localStorage или сеть недоступна, не мешаем запуску WFM.
+  }
+}
+
+function renderReleaseNotes() {
+  return `
+    <div class="release-notes-backdrop">
+      <section class="release-notes-dialog" role="dialog" aria-modal="true" aria-labelledby="release-notes-title">
+        <div class="release-notes-top">
+          <span class="release-notes-version">WFM ${VERSION}</span>
+          <button class="release-notes-x" type="button" data-act="release-notes-close" aria-label="Закрыть">×</button>
+        </div>
+        <h2 id="release-notes-title">Что нового</h2>
+        <p class="release-notes-caption">Изменения версии ${VERSION}</p>
+        <ul class="release-notes-list">${RELEASE_NOTES.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>
+        <button class="btn primary release-notes-done" type="button" data-act="release-notes-close">Понятно</button>
+      </section>
+    </div>
+  `;
+}
+
 async function checkUpdate() {
   try {
     const response = await fetch("/api/wfm/update", { headers: { accept: "application/json" }, cache: "no-store" });
@@ -747,6 +789,7 @@ function render() {
           <a href="/api/logout">Выйти</a>
         </div>
         ${flash ? `<div class="flash">${esc(flash)}</div>` : ""}
+        ${releaseNotesOpen ? renderReleaseNotes() : ""}
       </div>
     </div>
   `;
@@ -766,7 +809,10 @@ root.addEventListener("click", (event) => {
   if (!btn) return;
   const act = btn.dataset.act;
 
-  if (act === "page") {
+  if (act === "release-notes-close") {
+    releaseNotesOpen = false;
+    render();
+  } else if (act === "page") {
     page = btn.dataset.page;
     render();
   } else if (act === "pick") {
@@ -1219,7 +1265,10 @@ async function boot() {
   }
   render();
   syncHolidays(view.year);
-  if (mode === "server") checkUpdate();
+  if (mode === "server") {
+    checkUpdate();
+    showReleaseNotesAfterUpdate();
+  }
 }
 
 boot();

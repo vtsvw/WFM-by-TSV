@@ -443,3 +443,40 @@ a { color: var(--accent); }
 .cell .holiday-name { color:#facc15; }
 .cell .day-label { color:var(--muted); }
 .cell.work .day-label { color:#86efac; }
+
+
+/* One-time release notes shown after a successful in-app update */
+.release-notes-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(8, 12, 22, .72);
+  backdrop-filter: blur(8px);
+}
+.release-notes-dialog {
+  width: min(100%, 520px);
+  max-height: min(82vh, 680px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid var(--stroke);
+  border-radius: 24px;
+  color: var(--text);
+  background: var(--panel, #171d2b);
+  box-shadow: 0 24px 80px rgba(0,0,0,.42);
+}
+.release-notes-top { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.release-notes-version {
+  display:inline-flex; padding:6px 10px; border-radius:999px;
+  background:rgba(91,156,255,.16); color:var(--text); font-size:12px; font-weight:700;
+}
+.release-notes-x {
+  width:34px; height:34px; border:1px solid var(--stroke); border-radius:50%;
+  color:var(--text); background:transparent; font-size:23px; line-height:1; cursor:pointer;
+}
+.release-notes-dialog h2 { margin:18px 0 4px; font-size:24px; }
+.release-notes-caption { margin:0 0 16px; color:var(--muted); font-size:13px; }
+.release-notes-list { margin:0; padding-left:22px; display:grid; gap:12px; line-height:1.5; font-size:14px; }
+.release-notes-done { width:100%; margin-top:22px; }
