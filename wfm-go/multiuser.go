@@ -339,6 +339,7 @@ func (s *Server) handleScopedStatePut(w http.ResponseWriter, r *http.Request) {
 	var adminRevision int64
 	_ = json.Unmarshal(adminState["revision"], &adminRevision)
 	adminRevision++
+	s.rev = adminRevision
 	adminState["revision"], _ = json.Marshal(adminRevision)
 	if updated, marshalErr := json.Marshal(adminState); marshalErr == nil { s.state = updated; _ = s.persistState() }
 	s.mu.Unlock()
@@ -413,6 +414,7 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) 
 	var revision int64
 	_ = json.Unmarshal(state["revision"], &revision)
 	revision++
+	s.rev = revision
 	state["revision"], _ = json.Marshal(revision)
 	if updated, err := json.Marshal(state); err == nil { s.state = updated; _ = s.persistState() }
 	s.mu.Unlock()
@@ -447,6 +449,7 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	var meta struct { Revision int64 "json:\"revision\"" }
 	_ = json.Unmarshal(s.state, &meta)
 	meta.Revision++
+	s.rev = meta.Revision
 	obj["revision"], _ = json.Marshal(meta.Revision)
 	if updated, err := json.Marshal(obj); err == nil { s.state = updated; _ = s.persistState() }
 	s.mu.Unlock()
