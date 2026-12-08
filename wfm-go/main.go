@@ -560,7 +560,10 @@ func (s *Server) handleBackupTelegram(w http.ResponseWriter, r *http.Request) {
 			ChatID string `json:"chatId"`
 		} `json:"telegram"`
 	}
-	if err := json.Unmarshal(backup, &settings); err != nil {
+	var envelope struct { State json.RawMessage `json:"state"` }
+	settingsData := backup
+	if json.Unmarshal(backup, &envelope) == nil && len(envelope.State) > 0 { settingsData = envelope.State }
+	if err := json.Unmarshal(settingsData, &settings); err != nil {
 		http.Error(w, `{"error":"Не удалось прочитать данные WFM"}`, http.StatusInternalServerError)
 		return
 	}
