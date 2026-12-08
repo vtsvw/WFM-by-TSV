@@ -244,10 +244,16 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) 
 	}
 	s.peopleMu.Unlock()
 	s.mu.Lock()
-	var state struct { Users []User "json:\"users\""; Revision int64 "json:\"revision\"" }
+	var state map[string]json.RawMessage
 	_ = json.Unmarshal(s.state, &state)
-	state.Users = append(state.Users, User{ID:id, Name:body.Name, Role:body.Role, Active:false})
-	state.Revision++
+	var users []User
+	_ = json.Unmarshal(state["users"], &users)
+	users = append(users, User{ID:id, Name:body.Name, Role:body.Role, Active:false})
+	state["users"], _ = json.Marshal(users)
+	var revision int64
+	_ = json.Unmarshal(state["revision"], &revision)
+	revision++
+	state["revision"], _ = json.Marshal(revision)
 	if updated, err := json.Marshal(state); err == nil { s.state = updated; _ = s.persistState() }
 	s.mu.Unlock()
 	scheme := "http"
