@@ -113,6 +113,113 @@ func (s *Server) authenticateEmployee(login, pass string) (SessionInfo, bool) {
 	}
 	return SessionInfo{}, false
 }
+type FullBackup struct {
+	Format string "json:\"format\""
+	Version string "json:\"version\""
+	State json.RawMessage "json:\"state\""
+	Accounts map[string]EmployeeAccount "json:\"accounts\""
+	Invites map[string]InviteRecord "json:\"invitations\""
+	People map[string]json.RawMessage "json:\"people\""
+}
+
+func (s *Server) backupForRequest(r *http.Request) ([]byte, error) {
+	info, ok := s.sessionFor(r)
+	if !ok { return nil, fmt.Errorf("unauthorized") }
+	if info.Role != "admin" {
+		state, err := s.employeeState(info.UserID, info.Name, info.Role)
+		return []byte(state), err
+	}
+	s.mu.Lock()
+	state := append(json.RawMessage(nil), s.state...)
+	s.mu.Unlock()
+	s.peopleMu.Lock()
+	accounts := make(map[string]EmployeeAccount, len(s.accounts))
+	for id, account := range s.accounts { accounts[id] = account }
+	invites := make(map[string]InviteRecord, len(s.invites))
+	for key, invite := range s.invites { invites[key] = invite }
+	people := make(map[string]json.RawMessage, len(accounts))
+	for id := range accounts {
+		if data, err := os.ReadFile(employeeStatePath(s.dataDir, id)); err == nil && json.Valid(data) {
+			people[id] = append(json.RawMessage(nil), data...)
+		}
+	}
+	s.peopleMu.Unlock()
+	return json.MarshalIndent(FullBackup{Format:"wfm-full-backup-v1", Version:AppVersion, State:state, Accounts:accounts, Invites:invites, People:people}, "", "  ")
+}
+
+func (s *Server) handleScopedRestore(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { http.Error(w, "{\"error\":\"method\"}", http.StatusMethodNotAllowed); return }
+	body, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+	if err != nil { http.Error(w, "{\"error\":\"read\"}", http.StatusBadRequest); return }
+	var backup FullBackup
+	if err := json.Unmarshal(body, &backup); err != nil { http.Error(w, "{\"error\":\"Некорректный файл резервной копии\"}", http.StatusBadRequest); return }
+	if backup.Format != "wfm-full-backup-v1" {
+		if !json.Valid(body) { http.Error(w, "{\"error\":\"Некорректный файл резервной копии\"}", http.StatusBadRequest); return }
+		var state map[string]json.RawMessage
+		if err := json.Unmarshal(body, &state); err != nil || state == nil { http.Error(w, "{\"error\":\"Некорректный файл резервной копии\"}", http.StatusBadRequest); return }
+		s.mu.Lock()
+		var revision int64
+		_ = json.Unmarshal(s.state, &struct{ Revision *int64 "json:\"revision\"" }{Revision:&revision})
+		revision++
+		state["revision"], _ = json.Marshal(revision)
+		restored, marshalErr := json.Marshal(state)
+		if marshalErr == nil { s.state = restored; err = s.persistState() }
+		s.mu.Unlock()
+		if marshalErr != nil || err != nil { http.Error(w, "{\"error\":\"Не удалось восстановить данные\"}", http.StatusInternalServerError); return }
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"ok\":true,\"message\":\"Данные восстановлены\"}"))
+		return
+	}
+	if len(backup.State) == 0 || !json.Valid(backup.State) || backup.Accounts == nil || backup.People == nil {
+		http.Error(w, "{\"error\":\"Резервная копия неполная или повреждена\"}", http.StatusBadRequest); return
+	}
+	for id, account := range backup.Accounts {
+		if id == "" || account.ID != id || strings.ContainsAny(id, "/\\") || account.Login == "" || account.PassHash == "" || account.Salt == "" {
+			http.Error(w, "{\"error\":\"В резервной копии обнаружена некорректная учётная запись\"}", http.StatusBadRequest); return
+		}
+	}
+	for id, state := range backup.People {
+		if _, ok := backup.Accounts[id]; !ok || strings.ContainsAny(id, "/\\") || !json.Valid(state) {
+			http.Error(w, "{\"error\":\"В резервной копии обнаружен некорректный профиль\"}", http.StatusBadRequest); return
+		}
+	}
+	s.peopleMu.Lock()
+	if err = writeJSONAtomic(s.accountsPath(), backup.Accounts); err == nil { err = writeJSONAtomic(s.invitesPath(), backup.Invites) }
+	if err == nil {
+		if err = os.MkdirAll(filepath.Join(s.dataDir, "people"), 0o700); err == nil {
+			var entries []os.DirEntry
+			entries, err = os.ReadDir(filepath.Join(s.dataDir, "people"))
+			if err == nil {
+				for _, entry := range entries {
+					if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
+						id := strings.TrimSuffix(entry.Name(), ".json")
+						if _, keep := backup.People[id]; !keep { _ = os.Remove(filepath.Join(s.dataDir, "people", entry.Name())) }
+					}
+				}
+				for id, state := range backup.People {
+					if err = writeJSONAtomic(employeeStatePath(s.dataDir, id), state); err != nil { break }
+				}
+			}
+		}
+	}
+	if err == nil { s.accounts, s.invites = backup.Accounts, backup.Invites }
+	s.peopleMu.Unlock()
+	if err != nil { http.Error(w, "{\"error\":\"Не удалось восстановить учётные записи и профили\"}", http.StatusInternalServerError); return }
+	s.mu.Lock()
+	s.state = append(json.RawMessage(nil), backup.State...)
+	var meta struct { Revision int64 "json:\"revision\"" }
+	_ = json.Unmarshal(s.state, &meta)
+	s.rev = meta.Revision
+	for token, session := range s.sessionInfo {
+		if session.Role == "employee" { if _, exists := s.accounts[session.UserID]; !exists { delete(s.sessionInfo, token); delete(s.sessions, token) } }
+	}
+	err = s.persistState()
+	s.mu.Unlock()
+	if err != nil { http.Error(w, "{\"error\":\"Профили восстановлены, но не удалось записать общее состояние\"}", http.StatusInternalServerError); return }
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte("{\"ok\":true,\"message\":\"Резервная копия WFM полностью восстановлена\"}"))
+}
+
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	info, ok := s.sessionFor(r)
 	if !ok { http.Error(w, "{\"error\":\"unauthorized\"}", http.StatusUnauthorized); return }
