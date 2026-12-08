@@ -30,7 +30,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.6.7";
+const VERSION = "1.6.8";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -51,6 +51,7 @@ const RELEASE_NOTES = [
   "После успешного обновления через сайт показывается окно «Что нового» с изменениями текущей версии.",
   "Список изменений появляется только после обновления, при первом входе после него, и запоминается в этом браузере.",
   "При обычной авторизации и при чистой установке окно с изменениями не появляется.",
+  "В разделе «Настройки → Бэкап» появилась отправка резервной копии напрямую в Telegram.",
 ];
 let holidayYear = null;
 let holidays = {};
@@ -684,6 +685,9 @@ function renderSettings() {
       <div class="section-title">Бэкап</div>
       <div class="row">
         <button class="btn" type="button" data-act="backup">Скачать данные</button>
+        <button class="icon-btn" type="button" data-act="backup-telegram" title="Отправить бэкап в Telegram" aria-label="Отправить бэкап в Telegram">
+          <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path fill="currentColor" d="M23.91 3.79 20.3 20.84c-.27 1.21-.99 1.51-2 .94l-5.53-4.08-2.67 2.57c-.3.3-.55.55-1.13.55l.4-5.63L19.6 6.9c.36-.4-.08-.62-.56-.22L8.7 15.7 3.2 14c-1.2-.37-1.22-1.2.25-1.78L21.9 5.1c1.02-.37 1.91.25 1.58 1.3z"/></svg>
+        </button>
         <label class="btn" style="display:inline-block">Восстановить<input data-act="restore" type="file" accept="application/json,.json" hidden></label>
       </div>
     </section>
@@ -847,8 +851,18 @@ root.addEventListener("click", (event) => {
     a.download = `wfm-backup-${formatDate(new Date())}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
-  } else if (act === "logout") location.href = "/api/logout";
-  else if (act === "update") {
+  } else if (act === "backup-telegram") {
+    btn.disabled = true;
+    fetch("/api/wfm/backup/telegram", { method: "POST", headers: { accept: "application/json" } })
+      .then(async (response) => {
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || "Не удалось отправить бэкап в Telegram");
+        note(result.message || "Резервная копия отправлена в Telegram");
+      })
+      .catch((error) => note(error.message || "Ошибка отправки бэкапа в Telegram"))
+      .finally(() => { btn.disabled = false; });
+  }
+    else if (act === "update") {
     if (updateInfo.applying) return;
     if (!updateInfo.available) {
       checkUpdate().then(() => {
