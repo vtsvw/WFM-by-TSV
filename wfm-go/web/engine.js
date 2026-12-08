@@ -179,6 +179,7 @@ function normalizeUsers(raw) {
     name: typeof item?.name === "string" && item.name.trim() ? item.name.trim().slice(0, 40) : "Сотрудник",
     role: typeof item?.role === "string" ? item.role.slice(0, 40) : "",
     active: item?.active !== false,
+    login: typeof item?.login === "string" ? item.login.slice(0, 32) : "",
   }));
 }
 
