@@ -233,6 +233,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(info)
 }
+func (s *Server) employeeMeta(id, fallbackName string) (string, string) {
+	s.peopleMu.Lock()
+	account, ok := s.accounts[id]
+	s.peopleMu.Unlock()
+	if ok { return account.Name, account.Role }
+	return fallbackName, "Сотрудник"
+}
+
 func (s *Server) employeeState(id, name, role string) (json.RawMessage, error) {
 	s.peopleMu.Lock()
 	defer s.peopleMu.Unlock()
@@ -259,13 +267,15 @@ func (s *Server) stateForRequest(r *http.Request) (json.RawMessage, error) {
 		defer s.mu.Unlock()
 		return append(json.RawMessage(nil), s.state...), nil
 	}
-	return s.employeeState(info.UserID, info.Name, info.Role)
+	name, role := s.employeeMeta(info.UserID, info.Name)
+	return s.employeeState(info.UserID, name, role)
 }
 func (s *Server) handleScopedStateGet(w http.ResponseWriter, r *http.Request) {
 	info, ok := s.sessionFor(r)
 	if !ok { http.Error(w, "{\"error\":\"unauthorized\"}", http.StatusUnauthorized); return }
 	if info.Role == "admin" { s.handleStateGet(w, r); return }
-	st, err := s.employeeState(info.UserID, info.Name, info.Role)
+	name, role := s.employeeMeta(info.UserID, info.Name)
+	st, err := s.employeeState(info.UserID, name, role)
 	if err != nil { http.Error(w, "{\"error\":\"state unavailable\"}", http.StatusInternalServerError); return }
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte("{\"state\":"))
@@ -282,7 +292,8 @@ func (s *Server) handleScopedStatePut(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(body, &incoming); err != nil || len(incoming.State) == 0 { incoming.State = body }
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(incoming.State, &obj); err != nil || obj == nil { http.Error(w, "{\"error\":\"bad state\"}", http.StatusBadRequest); return }
-	current, err := s.employeeState(info.UserID, info.Name, info.Role)
+	employeeName, employeeRole := s.employeeMeta(info.UserID, info.Name)
+	current, err := s.employeeState(info.UserID, employeeName, employeeRole)
 	if err != nil { http.Error(w, "{\"error\":\"state unavailable\"}", http.StatusInternalServerError); return }
 	var oldMeta struct { Revision int64 "json:\"revision\"" }
 	_ = json.Unmarshal(current, &oldMeta)
@@ -303,8 +314,8 @@ func (s *Server) handleScopedStatePut(w http.ResponseWriter, r *http.Request) {
 	var profile struct { Name string "json:\"name\""; Role string "json:\"role\""; Phone string "json:\"phone\""; Email string "json:\"email\"" }
 	_ = json.Unmarshal(obj["profile"], &profile)
 	profile.Name, profile.Role = strings.TrimSpace(profile.Name), strings.TrimSpace(profile.Role)
-	if profile.Name == "" { profile.Name = info.Name }
-	if profile.Role == "" { profile.Role = info.Role }
+	if profile.Name == "" { profile.Name = employeeName }
+	if profile.Role == "" { profile.Role = employeeRole }
 	if len(profile.Name) > 80 { profile.Name = profile.Name[:80] }
 	if len(profile.Role) > 80 { profile.Role = profile.Role[:80] }
 	if len(profile.Phone) > 40 { profile.Phone = profile.Phone[:40] }
@@ -366,7 +377,8 @@ func (s *Server) handleScopedEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done(): return
 		case <-poll.C:
-			st, err := s.employeeState(info.UserID, info.Name, info.Role)
+			name, role := s.employeeMeta(info.UserID, info.Name)
+			st, err := s.employeeState(info.UserID, name, role)
 			if err != nil { continue }
 			var meta struct { Revision int64 "json:\"revision\"" }
 			_ = json.Unmarshal(st, &meta)
