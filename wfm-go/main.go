@@ -453,8 +453,18 @@ func (s *Server) handleStatePut(w http.ResponseWriter, r *http.Request) {
 	}
 	s.state = incoming.State
 	s.rev = meta.Revision
-	if s.rev == 0 {
-		s.rev = 1
+	if s.rev == 0 { s.rev = 1 }
+	var directory struct { Users []User `json:"users"` }
+	if json.Unmarshal(s.state, &directory) == nil {
+		s.peopleMu.Lock()
+		for _, user := range directory.Users {
+			if account, exists := s.accounts[user.ID]; exists {
+				account.Name, account.Role, account.Active = user.Name, user.Role, user.Active
+				s.accounts[user.ID] = account
+			}
+		}
+		_ = s.saveAccountsLocked()
+		s.peopleMu.Unlock()
 	}
 	_ = s.persistState()
 	msg, _ := json.Marshal(map[string]json.RawMessage{"state": s.state})
