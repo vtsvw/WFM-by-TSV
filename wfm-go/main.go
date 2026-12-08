@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.6.7"
+const AppVersion = "1.6.8"
 
 //go:embed web/*
 var webRoot embed.FS
@@ -534,6 +534,46 @@ func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(st)
 }
 
+func (s *Server) handleBackupTelegram(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+
+	s.mu.Lock()
+	backup := append([]byte(nil), s.state...)
+	s.mu.Unlock()
+
+	var settings struct {
+		Telegram struct {
+			Token  string `json:"token"`
+			ChatID string `json:"chatId"`
+		} `json:"telegram"`
+	}
+	if err := json.Unmarshal(backup, &settings); err != nil {
+		http.Error(w, `{"error":"Не удалось прочитать данные WFM"}`, http.StatusInternalServerError)
+		return
+	}
+	if strings.TrimSpace(settings.Telegram.Token) == "" || strings.TrimSpace(settings.Telegram.ChatID) == "" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"Сначала укажите токен бота и Chat ID в настройках Telegram"}`))
+		return
+	}
+
+	filename := "wfm-backup-" + moscowNow().Format("2006-01-02") + ".json"
+	if err := tgDoc(settings.Telegram.Token, settings.Telegram.ChatID, filename, backup, "Резервная копия WFM by TSV · "+AppVersion); err != nil {
+		log.Printf("telegram backup send: %v", err)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"Telegram не принял резервную копию. Проверьте токен, Chat ID и доступность Telegram."}`))
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"ok":true,"message":"Резервная копия отправлена в Telegram"}`))
+}
+
 func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = fmt.Fprintf(w, `{"version":%q}`, AppVersion)
@@ -616,6 +656,7 @@ func main() {
 	}))
 	mux.HandleFunc("/api/wfm/events", srv.requireAuth(srv.handleEvents))
 	mux.HandleFunc("/api/wfm/backup", srv.requireAuth(srv.handleBackup))
+	mux.HandleFunc("/api/wfm/backup/telegram", srv.requireAuth(srv.handleBackupTelegram))
 	mux.HandleFunc("/api/wfm/update/status", srv.requireAuth(srv.handleUpdateStatus))
 	mux.HandleFunc("/api/wfm/update", srv.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
