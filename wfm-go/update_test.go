@@ -47,7 +47,7 @@ func TestGeneratedInstallerUpdateScriptHasValidBashSyntax(t *testing.T) {
 	t.Setenv("WFM_DATA", filepath.Join(tmp, "data"))
 	defer os.Setenv("PATH", oldPath)
 	defer os.Setenv("WFM_DATA", oldData)
-	if err := startInstallerUpdate("1.7.0", Config{Port: "9091"}); err != nil { t.Fatal(err) }
+	if err := startInstallerUpdate("1.7.1", Config{Port: "9091"}); err != nil { t.Fatal(err) }
 	script := filepath.Join(tmp, "data", "apply-update.sh")
 	cmd := exec.Command("bash", "-n", script)
 	if output, err := cmd.CombinedOutput(); err != nil { t.Fatalf("generated script invalid: %v\n%s", err, output) }
