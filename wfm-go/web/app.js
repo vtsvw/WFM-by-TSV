@@ -30,7 +30,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.6.5";
+const VERSION = "1.6.6";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -830,7 +830,7 @@ root.addEventListener("click", (event) => {
           return;
         }
         note("Обновление запущено. Проверяю результат…");
-        const deadline = Date.now() + 180000;
+        const deadline = Date.now() + 900000;
         const poll = async () => {
           try {
             const statusResponse = await fetch(`/api/wfm/update/status?t=${Date.now()}`, { cache: "no-store" });
@@ -867,7 +867,7 @@ root.addEventListener("click", (event) => {
           if (Date.now() >= deadline) {
             updateInfo = { ...updateInfo, applying: false };
             render();
-            note("Обновление не завершилось за 3 минуты. Проверьте /root/.wfm/update.log и службу WFM.");
+            note("Обновление не завершилось за 15 минут. Проверьте /root/.wfm/update.log и службу WFM.");
             return;
           }
           setTimeout(poll, 2500);

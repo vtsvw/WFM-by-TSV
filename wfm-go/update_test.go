@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"strings"
 )
 
 func TestVersionNewer(t *testing.T) {
@@ -34,32 +35,28 @@ func TestNormalizeVersionTag(t *testing.T) {
 	}
 }
 
-func TestGeneratedUpdateScriptHasValidBashSyntax(t *testing.T) {
-	if _, err := exec.LookPath("bash"); err != nil {
-		t.Skip("bash is not installed")
-	}
+func TestGeneratedInstallerUpdateScriptHasValidBashSyntax(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil { t.Skip("bash is not installed") }
 	tmp := t.TempDir()
 	fakeBin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(fakeBin, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	if err := os.MkdirAll(fakeBin, 0o700); err != nil { t.Fatal(err) }
 	stub := filepath.Join(fakeBin, "systemd-run")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	oldPath := os.Getenv("PATH")
-	oldData := os.Getenv("WFM_DATA")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { t.Fatal(err) }
+	oldPath, oldData := os.Getenv("PATH"), os.Getenv("WFM_DATA")
 	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+oldPath)
 	t.Setenv("WFM_DATA", filepath.Join(tmp, "data"))
 	defer os.Setenv("PATH", oldPath)
 	defer os.Setenv("WFM_DATA", oldData)
-
-	if err := startSelfUpdate("v.1.6.3", "1.6.3", Config{Port: "9091"}); err != nil {
-		t.Fatal(err)
-	}
+	if err := startInstallerUpdate("1.6.6", Config{Port: "9091"}); err != nil { t.Fatal(err) }
 	script := filepath.Join(tmp, "data", "apply-update.sh")
 	cmd := exec.Command("bash", "-n", script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated updater script is invalid: %v\n%s", err, output)
+	if output, err := cmd.CombinedOutput(); err != nil { t.Fatalf("generated script invalid: %v\n%s", err, output) }
+	body, err := os.ReadFile(script)
+	if err != nil { t.Fatal(err) }
+	for _, required := range []string{
+		"curl -fsSL https://raw.githubusercontent.com/vtsvw/WFM-by-TSV/main/wfm-go/deploy/install.sh | bash",
+		"export HOME=", "export GOCACHE=", "write_status \"success\"",
+	} {
+		if !strings.Contains(string(body), required) { t.Errorf("generated script missing %q", required) }
 	}
 }

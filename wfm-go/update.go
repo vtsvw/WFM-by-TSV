@@ -65,7 +65,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "started": false, "message": "Установлена последняя версия"})
 		return
 	}
-	if err := startSelfUpdate(info.Tag, info.Latest, s.cfg); err != nil {
+	if err := startInstallerUpdate(info.Latest, s.cfg); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
@@ -196,56 +196,28 @@ func writeUpdateStatus(path, status, message, version string) error {
 	return os.Rename(tmp, path)
 }
 
-func startSelfUpdate(tag, expectedVersion string, cfg Config) error {
-	if !tagRe.MatchString(tag) {
-		return fmt.Errorf("некорректный тег релиза")
-	}
+func startInstallerUpdate(expectedVersion string, cfg Config) error {
 	updateMu.Lock()
 	defer updateMu.Unlock()
-
-	bin, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	bin, err = filepath.EvalSymlinks(bin)
-	if err != nil {
-		return err
-	}
 	dir := dataDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
+	if err := os.MkdirAll(dir, 0o700); err != nil { return err }
 	statusPath := filepath.Join(dir, "update-status.json")
 	if raw, err := os.ReadFile(statusPath); err == nil {
 		var st updateStatus
-		if json.Unmarshal(raw, &st) == nil && st.Status == "running" {
-			if time.Since(parseStatusTime(st.UpdatedAt)) < 15*time.Minute {
-				return fmt.Errorf("обновление уже выполняется")
-			}
+		if json.Unmarshal(raw, &st) == nil && st.Status == "running" && time.Since(parseStatusTime(st.UpdatedAt)) < 15*time.Minute {
+			return fmt.Errorf("обновление уже выполняется")
 		}
 	}
-
 	port := cfg.Port
-	if port == "" {
-		port = "9091"
-	}
+	if port == "" { port = "9091" }
 	scheme := "http"
 	if cfg.TLSCert != "" && cfg.TLSKey != "" {
-		if _, e1 := os.Stat(cfg.TLSCert); e1 == nil {
-			if _, e2 := os.Stat(cfg.TLSKey); e2 == nil {
-				scheme = "https"
-			}
-		}
+		if _, e1 := os.Stat(cfg.TLSCert); e1 == nil { if _, e2 := os.Stat(cfg.TLSKey); e2 == nil { scheme = "https" } }
 	}
 	healthURL := fmt.Sprintf("%s://127.0.0.1:%s/api/version", scheme, port)
-	backup := filepath.Join(dir, "wfm.previous")
 	logPath := filepath.Join(dir, "update.log")
 	scriptPath := filepath.Join(dir, "apply-update.sh")
-	url := "https://github.com/" + githubRepo + "/archive/refs/tags/" + tag + ".zip"
-	if err := writeUpdateStatus(statusPath, "running", "Подготовка обновления…", expectedVersion); err != nil {
-		return err
-	}
-
+	if err := writeUpdateStatus(statusPath, "running", "Подготовка официального установщика…", expectedVersion); err != nil { return err }
 	script := fmt.Sprintf(`#!/usr/bin/env bash
 set -Eeuo pipefail
 export PATH="/usr/local/go/bin:${PATH}"
@@ -254,20 +226,13 @@ export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
 export GOCACHE="${GOCACHE:-${XDG_CACHE_HOME}/go-build}"
 export GOPATH="${GOPATH:-${HOME}/go}"
 mkdir -p "$GOCACHE" "$GOPATH"
-DATA_DIR=%q
-BIN=%q
-BACKUP=%q
-LOG_FILE=%q
 STATUS_FILE=%q
-URL=%q
-EXPECTED_VERSION=%q
+LOG_FILE=%q
 HEALTH_URL=%q
-TMP="$(mktemp -d)"
-NEW_BIN="${BIN}.new.$$"
-SWAPPED=0
+CURRENT_VERSION=%q
 exec >>"$LOG_FILE" 2>&1
 write_status() {
-  python3 - "$STATUS_FILE" "$1" "$2" "$EXPECTED_VERSION" <<'PY'
+  python3 - "$STATUS_FILE" "$1" "$2" "$3" <<'PY'
 import json, os, sys, tempfile, datetime
 path, status, message, version = sys.argv[1:]
 os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -281,60 +246,40 @@ PY
 on_error() {
   rc=$?
   trap - ERR
-  echo "Ошибка обновления (код ${rc}) $(date -Is)" >&2
-  if [[ "$SWAPPED" == "1" && -f "$BACKUP" ]]; then
-    ROLLBACK_BIN="${BIN}.rollback.$$"
-    cp -a "$BACKUP" "$ROLLBACK_BIN"
-    mv -f "$ROLLBACK_BIN" "$BIN"
-    systemctl restart wfm || true
-    write_status "error" "Новая версия не запустилась. Выполнен откат к предыдущей версии. Подробности в update.log."
-  else
-    write_status "error" "Загрузка или сборка не удалась. Подробности в update.log."
-  fi
+  echo "Ошибка запуска установщика (код ${rc}) $(date -Is)" >&2
+  write_status "error" "Установщик завершился с ошибкой. Подробности в /root/.wfm/update.log." "$CURRENT_VERSION"
   exit "$rc"
 }
 trap on_error ERR
-trap 'rm -rf "$TMP"; rm -f "$NEW_BIN"' EXIT
 sleep 1
-write_status "running" "Загрузка исходников релиза…"
-curl --connect-timeout 15 --max-time 300 --retry 2 -fsSL -A "WFM-by-TSV" -o "$TMP/source.zip" "$URL"
-mkdir -p "$TMP/source"
-unzip -q "$TMP/source.zip" -d "$TMP/source"
-MAIN="$(find "$TMP/source" -type f -name main.go -print -quit)"
-if [[ -z "$MAIN" ]]; then echo "В релизе отсутствует main.go" >&2; false; fi
-SRC="${MAIN%%/main.go}"
-if [[ ! -f "$SRC/go.mod" ]]; then echo "В релизе отсутствует go.mod" >&2; false; fi
-cd "$SRC"
-write_status "running" "Сборка новой версии…"
-go build -trimpath -o "$NEW_BIN" .
-chmod 0755 "$NEW_BIN"
-if [[ ! -x "$BIN" ]]; then echo "Не найден текущий бинарник: $BIN" >&2; false; fi
-cp -a "$BIN" "$BACKUP"
-write_status "running" "Атомарная установка и перезапуск…"
-# Сначала собираем новый файл, затем атомарно заменяем имя бинарника.
-mv -f "$NEW_BIN" "$BIN"
-SWAPPED=1
-systemctl restart wfm
-HEALTHY=0
-for _ in $(seq 1 45); do
-  if curl -kfsS --connect-timeout 2 --max-time 3 "$HEALTH_URL" 2>/dev/null | grep -Fq '"version":"'"$EXPECTED_VERSION"'"'; then HEALTHY=1; break; fi
+write_status "running" "Запуск официального установщика GitHub…" "$CURRENT_VERSION"
+curl -fsSL https://raw.githubusercontent.com/vtsvw/WFM-by-TSV/main/wfm-go/deploy/install.sh | bash
+write_status "running" "Установщик завершён. Проверяю версию WFM…" "$CURRENT_VERSION"
+NEW_VERSION=""
+for _ in $(seq 1 60); do
+  NEW_VERSION="$(curl -kfsS --connect-timeout 2 --max-time 3 "$HEALTH_URL" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
+  if [[ -n "$NEW_VERSION" && "$NEW_VERSION" != "$CURRENT_VERSION" ]]; then break; fi
   sleep 1
 done
-if [[ "$HEALTHY" != "1" ]]; then echo "Проверка новой версии не пройдена: $HEALTH_URL" >&2; false; fi
-SWAPPED=0
-write_status "success" "WFM успешно обновлён до версии $EXPECTED_VERSION." 
-echo "Обновление успешно: $EXPECTED_VERSION $(date -Is)"
-`, dir, bin, backup, logPath, statusPath, url, expectedVersion, healthURL)
-
+if [[ -z "$NEW_VERSION" || "$NEW_VERSION" == "$CURRENT_VERSION" ]]; then
+  echo "Установщик не подтвердил переход с версии $CURRENT_VERSION на новую." >&2
+  write_status "error" "Установщик завершился, но новая версия не подтверждена. Проверьте /root/.wfm/update.log." "$CURRENT_VERSION"
+  exit 1
+fi
+write_status "success" "WFM успешно обновлён до версии $NEW_VERSION." "$NEW_VERSION"
+echo "Обновление успешно: $NEW_VERSION $(date -Is)"
+`, statusPath, logPath, healthURL, AppVersion)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		_ = writeUpdateStatus(statusPath, "error", "Не удалось записать сценарий обновления: "+err.Error(), expectedVersion)
 		return err
 	}
 	unit := fmt.Sprintf("wfm-update-%d", time.Now().UnixNano())
-	cmd := exec.Command("systemd-run", "--unit="+unit, "--collect", "--property=RuntimeMaxSec=10min", "bash", scriptPath)
+	cmd := exec.Command("systemd-run", "--unit="+unit, "--collect", "--property=RuntimeMaxSec=15min",
+		"--setenv=HOME=/root", "--setenv=XDG_CACHE_HOME=/root/.cache",
+		"--setenv=GOCACHE=/root/.cache/go-build", "--setenv=GOPATH=/root/go", "bash", scriptPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		message := fmt.Sprintf("Не удалось запустить фоновое обновление: %v %s", err, strings.TrimSpace(string(out)))
+		message := fmt.Sprintf("Не удалось запустить установщик в фоне: %v %s", err, strings.TrimSpace(string(out)))
 		_ = writeUpdateStatus(statusPath, "error", message, expectedVersion)
 		return fmt.Errorf("%s", message)
 	}
