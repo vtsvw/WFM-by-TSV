@@ -625,7 +625,7 @@ function renderUsers() {
               <input data-k="urole" data-id="${esc(u.id)}" type="text" value="${esc(u.role || "")}" placeholder="Должность" style="width:100%;background:transparent;border:0;outline:none;font-size:12px;color:var(--muted)">
               <div class="sub">${u.login ? "Логин: " + esc(u.login) + " · " : ""}${u.active ? "Аккаунт активен" : "Ожидает регистрации"}</div>
             </div>
-            ${u.active ? `<button class="btn" type="button" data-act="user-open" data-id="${esc(u.id)}">График</button>` : ""}
+            ${u.active && u.login ? `<button class="btn" type="button" data-act="user-open" data-id="${esc(u.id)}">График</button>` : ""}
             <button class="icon-btn" type="button" data-act="user-del" data-id="${esc(u.id)}" title="Удалить сотрудника" aria-label="Удалить сотрудника">×</button>
           </div>`;
         }).join("") : `<p class="sub">Пока нет сотрудников. Создайте первую ссылку-приглашение.</p>`}
