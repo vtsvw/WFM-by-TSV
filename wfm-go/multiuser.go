@@ -457,6 +457,88 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte("{\"ok\":true}"))
 }
+func (s *Server) handleAdminUserRoutes(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.URL.Path, "/state") {
+		s.handleAdminEmployeeState(w, r)
+		return
+	}
+	s.handleAdminDeleteUser(w, r)
+}
+
+func (s *Server) handleAdminEmployeeState(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/admin/users/"), "/state")
+	if id == "" || strings.ContainsAny(id, "/\\") { http.Error(w, "{\"error\":\"invalid id\"}", http.StatusBadRequest); return }
+	s.peopleMu.Lock()
+	account, exists := s.accounts[id]
+	s.peopleMu.Unlock()
+	if !exists { http.Error(w, "{\"error\":\"Сотрудник не найден\"}", http.StatusNotFound); return }
+	if r.Method == http.MethodGet {
+		st, err := s.employeeState(id, account.Name, account.Role)
+		if err != nil { http.Error(w, "{\"error\":\"state unavailable\"}", http.StatusInternalServerError); return }
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"state\":"))
+		_, _ = w.Write(st)
+		_, _ = w.Write([]byte("}"))
+		return
+	}
+	if r.Method != http.MethodPut && r.Method != http.MethodPost { http.Error(w, "{\"error\":\"method\"}", http.StatusMethodNotAllowed); return }
+	body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	if err != nil { http.Error(w, "{\"error\":\"read\"}", http.StatusBadRequest); return }
+	var incoming struct { State json.RawMessage "json:\"state\"" }
+	if err := json.Unmarshal(body, &incoming); err != nil || len(incoming.State) == 0 { incoming.State = body }
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(incoming.State, &obj); err != nil || obj == nil { http.Error(w, "{\"error\":\"bad state\"}", http.StatusBadRequest); return }
+	current, err := s.employeeState(id, account.Name, account.Role)
+	if err != nil { http.Error(w, "{\"error\":\"state unavailable\"}", http.StatusInternalServerError); return }
+	var oldMeta struct { Revision int64 "json:\"revision\"" }
+	_ = json.Unmarshal(current, &oldMeta)
+	var newMeta struct { Revision int64 "json:\"revision\"" }
+	_ = json.Unmarshal(incoming.State, &newMeta)
+	if newMeta.Revision <= oldMeta.Revision { newMeta.Revision = oldMeta.Revision + 1 }
+	obj["revision"], _ = json.Marshal(newMeta.Revision)
+	var profile struct { Name string "json:\"name\""; Role string "json:\"role\""; Phone string "json:\"phone\""; Email string "json:\"email\"" }
+	_ = json.Unmarshal(obj["profile"], &profile)
+	profile.Name, profile.Role = strings.TrimSpace(profile.Name), strings.TrimSpace(profile.Role)
+	if profile.Name == "" { profile.Name = account.Name }
+	if profile.Role == "" { profile.Role = account.Role }
+	if len(profile.Name) > 80 { profile.Name = profile.Name[:80] }
+	if len(profile.Role) > 80 { profile.Role = profile.Role[:80] }
+	if len(profile.Phone) > 40 { profile.Phone = profile.Phone[:40] }
+	if len(profile.Email) > 120 { profile.Email = profile.Email[:120] }
+	obj["profile"], _ = json.Marshal(profile)
+	obj["users"], _ = json.Marshal([]User{{ID:id, Name:profile.Name, Role:profile.Role, Active:true}})
+	saved, err := json.Marshal(obj)
+	if err != nil { http.Error(w, "{\"error\":\"bad state\"}", http.StatusBadRequest); return }
+	s.peopleMu.Lock()
+	account.Name, account.Role = profile.Name, profile.Role
+	s.accounts[id] = account
+	err = writeJSONAtomic(employeeStatePath(s.dataDir, id), json.RawMessage(saved))
+	if err == nil { err = s.saveAccountsLocked() }
+	s.peopleMu.Unlock()
+	if err != nil { http.Error(w, "{\"error\":\"save failed\"}", http.StatusInternalServerError); return }
+	s.mu.Lock()
+	var adminState map[string]json.RawMessage
+	_ = json.Unmarshal(s.state, &adminState)
+	var users []User
+	_ = json.Unmarshal(adminState["users"], &users)
+	for i := range users { if users[i].ID == id { users[i].Name, users[i].Role = profile.Name, profile.Role } }
+	adminState["users"], _ = json.Marshal(users)
+	var revision int64
+	_ = json.Unmarshal(adminState["revision"], &revision)
+	revision++
+	s.rev = revision
+	adminState["revision"], _ = json.Marshal(revision)
+	if updated, marshalErr := json.Marshal(adminState); marshalErr == nil {
+		s.state = updated
+		_ = s.persistState()
+		msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state})
+		go s.hub.broadcast(msg)
+	}
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte("{\"ok\":true}"))
+}
+
 func (s *Server) handleInvitePage(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/invite/"))
 	hash := sha256.Sum256([]byte(token))
