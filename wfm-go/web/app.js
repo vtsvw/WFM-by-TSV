@@ -47,6 +47,7 @@ let updateInfo = { available: false, latest: "", applying: false };
 let releaseNotesOpen = false;
 let currentUser = { id: "admin", role: "admin", name: "Администратор" };
 let lastInviteURL = "";
+let viewingEmployee = null;
 
 const RELEASE_NOTES = [
   "После успешного обновления через сайт показывается окно «Что нового» с изменениями текущей версии.",
@@ -162,7 +163,8 @@ async function persist() {
     return;
   }
   try {
-    const res = await fetch("/api/wfm/state", {
+    const endpoint = currentUser.role === "admin" && viewingEmployee ? `/api/admin/users/${encodeURIComponent(viewingEmployee.id)}/state` : "/api/wfm/state";
+    const res = await fetch(endpoint, {
       method: "PUT",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ state }),
@@ -623,6 +625,7 @@ function renderUsers() {
               <input data-k="urole" data-id="${esc(u.id)}" type="text" value="${esc(u.role || "")}" placeholder="Должность" style="width:100%;background:transparent;border:0;outline:none;font-size:12px;color:var(--muted)">
               <div class="sub">${u.login ? "Логин: " + esc(u.login) + " · " : ""}${u.active ? "Аккаунт активен" : "Ожидает регистрации"}</div>
             </div>
+            ${u.active ? `<button class="btn" type="button" data-act="user-open" data-id="${esc(u.id)}">График</button>` : ""}
             <button class="icon-btn" type="button" data-act="user-del" data-id="${esc(u.id)}" title="Удалить сотрудника" aria-label="Удалить сотрудника">×</button>
           </div>`;
         }).join("") : `<p class="sub">Пока нет сотрудников. Создайте первую ссылку-приглашение.</p>`}
@@ -771,10 +774,10 @@ function render() {
     { id: "stats", label: "Статистика" },
     { id: "salary", label: "Зарплата" },
     { id: "vacation", label: "Отпуска" },
-    ...(currentUser.role === "admin" ? [{ id: "users", label: "Люди" }] : []),
+    ...(currentUser.role === "admin" && !viewingEmployee ? [{ id: "users", label: "Люди" }] : []),
     { id: "settings", label: "Настройки" },
   ];
-  if (currentUser.role !== "admin" && page === "users") page = "schedule";
+  if ((currentUser.role !== "admin" || viewingEmployee) && page === "users") page = "schedule";
   let body = "";
   if (page === "schedule") body = renderSchedule();
   else if (page === "stats") body = renderStats();
@@ -798,9 +801,10 @@ function render() {
         <header class="top">
           <div>
             <div class="brand">WFM <span>by TSV</span></div>
-            <div class="sub">${esc(currentUser.name || "")} · ${currentUser.role === "admin" ? "Администратор" : "Личный кабинет"} · ${pages.find((p) => p.id === page)?.label || ""}</div>
+            <div class="sub">${viewingEmployee ? `График сотрудника: ${esc(viewingEmployee.name)} · режим администратора` : `${esc(currentUser.name || "")} · ${currentUser.role === "admin" ? "Администратор" : "Личный кабинет"} · ${pages.find((p) => p.id === page)?.label || ""}`}</div>
           </div>
           <div class="tools">
+            ${viewingEmployee ? `<button class="btn" type="button" data-act="employee-back">К списку людей</button>` : ""}
             <div class="${link.startsWith("Нет") ? "pill warn" : "pill"}">${esc(link)}</div>
             <button class="btn" type="button" data-act="logout">Выйти</button>
           </div>
@@ -991,6 +995,32 @@ root.addEventListener("click", (event) => {
   } else if (act === "invite-copy") {
     if (lastInviteURL && navigator.clipboard?.writeText) navigator.clipboard.writeText(lastInviteURL).then(() => note("Ссылка скопирована")).catch(() => note("Не удалось скопировать ссылку"));
     else note(lastInviteURL || "Сначала создайте приглашение");
+  } else if (act === "user-open") {
+    if (currentUser.role !== "admin") return;
+    const person = (state.users || []).find((u) => u.id === btn.dataset.id);
+    if (!person || !person.active) return;
+    fetch("/api/admin/users/" + encodeURIComponent(person.id) + "/state", { headers: { accept: "application/json" }, cache: "no-store" })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.state) throw new Error(payload.error || "Не удалось открыть график сотрудника");
+        viewingEmployee = { id: person.id, name: person.name, role: person.role };
+        state = ensureExtras(migrate(payload.state));
+        page = "schedule";
+        selected = today;
+        render();
+      })
+      .catch((error) => note(error.message));
+  } else if (act === "employee-back") {
+    fetch("/api/wfm/state", { headers: { accept: "application/json" }, cache: "no-store" })
+      .then(async (response) => {
+        const payload = await response.json();
+        if (!response.ok || !payload.state) throw new Error("Не удалось вернуться к общему графику");
+        viewingEmployee = null;
+        state = ensureExtras(migrate(payload.state));
+        page = "users";
+        render();
+      })
+      .catch((error) => note(error.message));
   } else if (act === "user-del") {
     if (currentUser.role !== "admin") return;
     if (!confirm("Удалить сотрудника и его личный график?")) return;
@@ -1094,7 +1124,7 @@ root.addEventListener("change", (event) => {
   } else if (key === "profile-name" || key === "profile-role" || key === "profile-phone" || key === "profile-email") {
     const field = key.replace("profile-", "");
     const profile = { ...(state.profile || {}), [field]: input.value };
-    if (field === "name" && input.value.trim()) currentUser.name = input.value.trim();
+    if (field === "name" && input.value.trim()) { if (viewingEmployee) viewingEmployee.name = input.value.trim(); else currentUser.name = input.value.trim(); }
     commit({ ...state, profile });
   } else if (key === "gross") {
     const gross = Math.max(0, Math.round(Number(String(input.value).replace(",", ".")) || 0));
@@ -1318,7 +1348,7 @@ async function boot() {
       stream.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          if (!payload.state || dragging) return;
+          if (!payload.state || dragging || viewingEmployee) return;
           const next = ensureExtras(migrate(payload.state));
           if (next.revision > state.revision) {
             state = next;
