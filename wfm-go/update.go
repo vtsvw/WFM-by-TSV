@@ -218,13 +218,13 @@ func startInstallerUpdate(expectedVersion string, cfg Config) error {
 	logPath := filepath.Join(dir, "update.log")
 	scriptPath := filepath.Join(dir, "apply-update.sh")
 	if err := writeUpdateStatus(statusPath, "running", "Подготовка официального установщика…", expectedVersion); err != nil { return err }
-	script := fmt.Sprintf(\`#!/usr/bin/env bash
+	script := fmt.Sprintf(`#!/usr/bin/env bash
 set -Eeuo pipefail
-export PATH="/usr/local/go/bin:\${PATH}"
-export HOME="\${HOME:-/root}"
-export XDG_CACHE_HOME="\${XDG_CACHE_HOME:-\${HOME}/.cache}"
-export GOCACHE="\${GOCACHE:-\${XDG_CACHE_HOME}/go-build}"
-export GOPATH="\${GOPATH:-\${HOME}/go}"
+export PATH="/usr/local/go/bin:${PATH}"
+export HOME="${HOME:-/root}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${HOME}/.cache}"
+export GOCACHE="${GOCACHE:-${XDG_CACHE_HOME}/go-build}"
+export GOPATH="${GOPATH:-${HOME}/go}"
 mkdir -p "$GOCACHE" "$GOPATH"
 STATUS_FILE=%q
 LOG_FILE=%q
@@ -246,7 +246,7 @@ PY
 on_error() {
   rc=$?
   trap - ERR
-  echo "Ошибка запуска установщика (код \${rc}) $(date -Is)" >&2
+  echo "Ошибка запуска установщика (код ${rc}) $(date -Is)" >&2
   write_status "error" "Установщик завершился с ошибкой. Подробности в /root/.wfm/update.log." "$CURRENT_VERSION"
   exit "$rc"
 }
@@ -268,7 +268,7 @@ if [[ -z "$NEW_VERSION" || "$NEW_VERSION" == "$CURRENT_VERSION" ]]; then
 fi
 write_status "success" "WFM успешно обновлён до версии $NEW_VERSION." "$NEW_VERSION"
 echo "Обновление успешно: $NEW_VERSION $(date -Is)"
-\`, statusPath, logPath, healthURL, AppVersion)
+`, statusPath, logPath, healthURL, AppVersion)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		_ = writeUpdateStatus(statusPath, "error", "Не удалось записать сценарий обновления: "+err.Error(), expectedVersion)
 		return err
