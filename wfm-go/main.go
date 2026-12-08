@@ -528,9 +528,8 @@ func (s *Server) handleHolidaySource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	st := s.state
-	s.mu.Unlock()
+	st, err := s.stateForRequest(r)
+	if err != nil { http.Error(w, "state unavailable", http.StatusInternalServerError); return }
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="wfm-backup.json"`)
 	_, _ = w.Write(st)
@@ -542,10 +541,8 @@ func (s *Server) handleBackupTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
 	backup, stateErr := s.stateForRequest(r)
-	s.mu.Unlock()
-	if stateErr != nil { http.Error(w, ` + "`" + `{"error":"Не удалось получить резервную копию"}` + "`" + `, http.StatusInternalServerError); return }
+	if stateErr != nil { http.Error(w, `{"error":"Не удалось получить резервную копию"}`, http.StatusInternalServerError); return }
 
 	var settings struct {
 		Telegram struct {
