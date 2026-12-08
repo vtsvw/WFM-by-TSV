@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.7.0"
+const AppVersion = "1.7.1"
 
 //go:embed web/*
 var webRoot embed.FS
@@ -677,9 +677,9 @@ func main() {
 		}
 	}))
 	mux.HandleFunc("/api/wfm/events", srv.requireAuth(srv.handleScopedEvents))
-	mux.HandleFunc("/api/wfm/backup", srv.requireAuth(srv.handleBackup))
+	mux.HandleFunc("/api/wfm/backup", srv.requireAdmin(srv.handleBackup))
 	mux.HandleFunc("/api/wfm/restore", srv.requireAdmin(srv.handleScopedRestore))
-	mux.HandleFunc("/api/wfm/backup/telegram", srv.requireAuth(srv.handleBackupTelegram))
+	mux.HandleFunc("/api/wfm/backup/telegram", srv.requireAdmin(srv.handleBackupTelegram))
 	mux.HandleFunc("/api/wfm/update/status", srv.requireAuth(srv.requireAdmin(srv.handleUpdateStatus)))
 	mux.HandleFunc("/api/wfm/update", srv.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {

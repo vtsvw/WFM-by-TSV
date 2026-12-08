@@ -21,7 +21,7 @@ if [[ "${1:-}" != "--local" ]]; then
   fi
 fi
 shift
-APP_VERSION="1.7.0"
+APP_VERSION="1.7.1"
 INSTALL_DIR="/opt/wfm"
 SERVICE_NAME="wfm"
 DATA_DIR="/root/.wfm"
@@ -35,7 +35,7 @@ NC='\033[0m'
 echo -e "${BOLD}${CYAN}"
 echo "╔══════════════════════════════════════╗"
 echo "║          WFM by TSV  installer       ║"
-echo "║     WFM by TSV · 1.7.0               ║"
+echo "║     WFM by TSV · 1.7.1               ║"
 echo "║     Поддержка: t.me/v_tsvw           ║"
 echo "╚══════════════════════════════════════╝"
 echo -e "${NC}"

@@ -29,7 +29,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.7.0";
+const VERSION = "1.7.1";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -703,6 +703,7 @@ function renderSettings() {
         <input data-k="tgchat" type="text" placeholder="Chat ID" value="${esc(state.telegram?.chatId || "")}">
         <button class="btn ${state.telegram?.enabled ? "on" : ""}" type="button" data-act="tg-toggle">${state.telegram?.enabled ? "Telegram включён" : "Включить Telegram"}</button>
       </div>
+      ${currentUser.role === "admin" && !viewingEmployee ? `
       <div class="section-title">Бэкап</div>
       <div class="row">
         <button class="btn" type="button" data-act="backup">Скачать данные</button>
@@ -711,6 +712,7 @@ function renderSettings() {
         </button>
         <label class="btn" style="display:inline-block">Восстановить<input data-act="restore" type="file" accept="application/json,.json" hidden></label>
       </div>
+      ` : ""}
     </section>
   `;
 }
@@ -1146,6 +1148,11 @@ root.addEventListener("change", (event) => {
     const users = (state.users || []).map((u) => (u.id === input.dataset.id ? { ...u, role: input.value } : u));
     commit({ ...state, users });
   } else if (input.dataset.act === "restore" && input.files?.[0]) {
+    if (currentUser.role !== "admin" || viewingEmployee) {
+      note("Восстановление резервной копии доступно только администратору.");
+      input.value = "";
+      return;
+    }
     input.files[0].text().then(async (text) => {
       try {
         const parsed = JSON.parse(text);

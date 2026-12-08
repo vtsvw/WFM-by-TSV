@@ -108,3 +108,46 @@ func TestEmployeePasswordHashUsesSalt(t *testing.T) {
 	if first == hashEmployeePass("salt-b", "some-long-password") { t.Fatal("different salts must produce different hashes") }
 	if first == hashPass("salt-a", "some-long-password") { t.Fatal("employee password hash must not use the legacy single-round hash") }
 }
+
+
+func TestBackupEndpointsAreAdminOnly(t *testing.T) {
+	s := newMultiUserTestServer(t)
+	employeeCookie := addTestSession(s, "employee-session", SessionInfo{UserID: "u1", Role: "employee", Name: "Иван"})
+	adminCookie := addTestSession(s, "admin-session", SessionInfo{UserID: "admin", Role: "admin", Name: "Администратор"})
+
+	endpoints := []struct {
+		name string
+		method string
+		handler http.Handler
+	}{
+		{name: "download", method: http.MethodGet, handler: s.requireAdmin(s.handleBackup)},
+		{name: "telegram", method: http.MethodPost, handler: s.requireAdmin(s.handleBackupTelegram)},
+		{name: "restore", method: http.MethodPost, handler: s.requireAdmin(s.handleScopedRestore)},
+	}
+	for _, endpoint := range endpoints {
+		t.Run(endpoint.name, func(t *testing.T) {
+			req := httptest.NewRequest(endpoint.method, "/api/wfm/backup", strings.NewReader("{}"))
+			req.AddCookie(employeeCookie)
+			rec := httptest.NewRecorder()
+			endpoint.handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("employee must be forbidden, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/wfm/backup", nil)
+	req.AddCookie(adminCookie)
+	rec := httptest.NewRecorder()
+	s.requireAdmin(s.handleBackup).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin backup download should succeed, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var backup FullBackup
+	if err := json.Unmarshal(rec.Body.Bytes(), &backup); err != nil {
+		t.Fatalf("admin backup is not valid JSON: %v", err)
+	}
+	if backup.Format != "wfm-full-backup-v1" {
+		t.Fatalf("admin should receive full backup, got format %q", backup.Format)
+	}
+}
