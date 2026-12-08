@@ -158,12 +158,29 @@ func (s *Server) handleScopedRestore(w http.ResponseWriter, r *http.Request) {
 		var state map[string]json.RawMessage
 		if err := json.Unmarshal(body, &state); err != nil || state == nil { http.Error(w, "{\"error\":\"Некорректный файл резервной копии\"}", http.StatusBadRequest); return }
 		s.mu.Lock()
-		var revision int64
-		_ = json.Unmarshal(s.state, &struct{ Revision *int64 "json:\"revision\"" }{Revision:&revision})
-		revision++
+		var currentMeta struct { Revision int64 "json:\"revision\"" }
+		_ = json.Unmarshal(s.state, &currentMeta)
+		revision := currentMeta.Revision + 1
+		s.rev = revision
 		state["revision"], _ = json.Marshal(revision)
 		restored, marshalErr := json.Marshal(state)
-		if marshalErr == nil { s.state = restored; err = s.persistState() }
+		if marshalErr == nil {
+			s.state = restored
+			s.peopleMu.Lock()
+			var restoredUsers []User
+			_ = json.Unmarshal(state["users"], &restoredUsers)
+			for _, user := range restoredUsers {
+				if account, exists := s.accounts[user.ID]; exists {
+					account.Name, account.Role, account.Active = user.Name, user.Role, user.Active
+					s.accounts[user.ID] = account
+				}
+			}
+			_ = s.saveAccountsLocked()
+			s.peopleMu.Unlock()
+			err = s.persistState()
+			msg, _ := json.Marshal(map[string]json.RawMessage{"state":s.state})
+			go s.hub.broadcast(msg)
+		}
 		s.mu.Unlock()
 		if marshalErr != nil || err != nil { http.Error(w, "{\"error\":\"Не удалось восстановить данные\"}", http.StatusInternalServerError); return }
 		w.Header().Set("Content-Type", "application/json")
