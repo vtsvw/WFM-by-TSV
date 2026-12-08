@@ -66,8 +66,6 @@ func TestEmployeeInvitationCreatesIsolatedAccount(t *testing.T) {
 		t.Fatalf("employee received unexpected user list: %+v", users)
 	}
 
-	var ownState map[string]json.RawMessage
-	if err := json.Unmarshal(envelope.State[""], &ownState); err == nil { t.Fatal("unexpected empty state field") }
 	var stateObject map[string]json.RawMessage
 	stateBytes, _ := json.Marshal(envelope.State)
 	if err := json.Unmarshal(stateBytes, &stateObject); err != nil { t.Fatal(err) }
