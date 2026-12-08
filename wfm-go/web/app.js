@@ -125,6 +125,7 @@ function ensureExtras(s) {
       blocks: [],
     };
   }
+  if (!next.profile || typeof next.profile !== "object") next.profile = { name: "", role: "", phone: "", email: "" };
   if (!next.telegram || typeof next.telegram !== "object") {
     next.telegram = { token: "", chatId: "", enabled: false };
   }
@@ -636,6 +637,15 @@ function renderSettings() {
   return `
     <section class="glass">
       <div class="head"><h1>Настройки</h1></div>
+      <div class="section-title">Личная информация</div>
+      <div class="row">
+        <input data-k="profile-name" type="text" maxlength="80" placeholder="Имя и фамилия" value="${esc(state.profile?.name || currentUser.name || "")}">
+        <input data-k="profile-role" type="text" maxlength="80" placeholder="Должность" value="${esc(state.profile?.role || "")}">
+      </div>
+      <div class="row">
+        <input data-k="profile-phone" type="tel" maxlength="40" placeholder="Телефон" value="${esc(state.profile?.phone || "")}">
+        <input data-k="profile-email" type="email" maxlength="120" placeholder="Электронная почта" value="${esc(state.profile?.email || "")}">
+      </div>
       <div class="section-title">График</div>
       <div class="row">
         <select data-k="schedule">
@@ -1076,6 +1086,11 @@ root.addEventListener("change", (event) => {
   } else if (key === "dend" && selected) {
     const day = resolveDay(state, selected);
     commit(reduceDayClock(state, selected, day.start, input.value));
+  } else if (key === "profile-name" || key === "profile-role" || key === "profile-phone" || key === "profile-email") {
+    const field = key.replace("profile-", "");
+    const profile = { ...(state.profile || {}), [field]: input.value };
+    if (field === "name" && input.value.trim()) currentUser.name = input.value.trim();
+    commit({ ...state, profile });
   } else if (key === "gross") {
     const gross = Math.max(0, Math.round(Number(String(input.value).replace(",", ".")) || 0));
     commit({ ...state, salary: { ...(state.salary || {}), gross } });
