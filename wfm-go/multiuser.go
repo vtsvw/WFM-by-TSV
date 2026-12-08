@@ -122,6 +122,8 @@ func (s *Server) employeeState(id, name, role string) (json.RawMessage, error) {
 	if err := json.Unmarshal(raw, &obj); err != nil { return nil, err }
 	users, _ := json.Marshal([]User{{ID:id, Name:name, Role:role, Active:true}})
 	obj["users"] = users
+	profile, _ := json.Marshal(map[string]string{"name": name, "role": role, "phone": "", "email": ""})
+	obj["profile"] = profile
 	obj["telegram"] = json.RawMessage("{\"token\":\"\",\"chatId\":\"\",\"enabled\":false}")
 	data, err := json.Marshal(obj)
 	if err != nil { return nil, err }
@@ -176,17 +178,54 @@ func (s *Server) handleScopedStatePut(w http.ResponseWriter, r *http.Request) {
 	if newMeta.Revision <= oldMeta.Revision { newMeta.Revision = oldMeta.Revision + 1 }
 	rev, _ := json.Marshal(newMeta.Revision)
 	obj["revision"] = rev
-	ownUser, _ := json.Marshal([]User{{ID:info.UserID, Name:info.Name, Role:info.Role, Active:true}})
+
+	var profile struct { Name string "json:\"name\""; Role string "json:\"role\""; Phone string "json:\"phone\""; Email string "json:\"email\"" }
+	_ = json.Unmarshal(obj["profile"], &profile)
+	profile.Name, profile.Role = strings.TrimSpace(profile.Name), strings.TrimSpace(profile.Role)
+	if profile.Name == "" { profile.Name = info.Name }
+	if profile.Role == "" { profile.Role = info.Role }
+	if len(profile.Name) > 80 { profile.Name = profile.Name[:80] }
+	if len(profile.Role) > 80 { profile.Role = profile.Role[:80] }
+	if len(profile.Phone) > 40 { profile.Phone = profile.Phone[:40] }
+	if len(profile.Email) > 120 { profile.Email = profile.Email[:120] }
+	obj["profile"], _ = json.Marshal(profile)
+	ownUser, _ := json.Marshal([]User{{ID:info.UserID, Name:profile.Name, Role:profile.Role, Active:true}})
 	obj["users"] = ownUser
 	saved, err := json.Marshal(obj)
 	if err != nil { http.Error(w, "{\"error\":\"bad state\"}", http.StatusBadRequest); return }
+
 	s.peopleMu.Lock()
 	err = writeJSONAtomic(employeeStatePath(s.dataDir, info.UserID), json.RawMessage(saved))
+	if err == nil {
+		if account, exists := s.accounts[info.UserID]; exists {
+			account.Name, account.Role = profile.Name, profile.Role
+			s.accounts[info.UserID] = account
+			err = s.saveAccountsLocked()
+		}
+	}
 	s.peopleMu.Unlock()
 	if err != nil { http.Error(w, "{\"error\":\"save failed\"}", http.StatusInternalServerError); return }
+
+	s.mu.Lock()
+	var adminState map[string]json.RawMessage
+	_ = json.Unmarshal(s.state, &adminState)
+	var adminUsers []User
+	_ = json.Unmarshal(adminState["users"], &adminUsers)
+	for i := range adminUsers {
+		if adminUsers[i].ID == info.UserID { adminUsers[i].Name, adminUsers[i].Role = profile.Name, profile.Role }
+	}
+	adminState["users"], _ = json.Marshal(adminUsers)
+	var adminRevision int64
+	_ = json.Unmarshal(adminState["revision"], &adminRevision)
+	adminRevision++
+	adminState["revision"], _ = json.Marshal(adminRevision)
+	if updated, marshalErr := json.Marshal(adminState); marshalErr == nil { s.state = updated; _ = s.persistState() }
+	s.mu.Unlock()
+
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte("{\"ok\":true}"))
 }
+
 func (s *Server) handleScopedEvents(w http.ResponseWriter, r *http.Request) {
 	info, ok := s.sessionFor(r)
 	if !ok { http.Error(w, "unauthorized", http.StatusUnauthorized); return }
