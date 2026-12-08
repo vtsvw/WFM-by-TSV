@@ -861,8 +861,7 @@ root.addEventListener("click", (event) => {
       })
       .catch((error) => note(error.message || "Ошибка отправки бэкапа в Telegram"))
       .finally(() => { btn.disabled = false; });
-  }
-    else if (act === "update") {
+  } else if (act === "update") {
     if (updateInfo.applying) return;
     if (!updateInfo.available) {
       checkUpdate().then(() => {
