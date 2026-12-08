@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.6.8"
+const AppVersion = "1.7.0"
 
 //go:embed web/*
 var webRoot embed.FS
@@ -111,6 +111,10 @@ type Server struct {
 	state    json.RawMessage
 	rev      int64
 	sessions map[string]time.Time
+	sessionInfo map[string]SessionInfo
+	peopleMu sync.Mutex
+	accounts map[string]EmployeeAccount
+	invites map[string]InviteRecord
 	fails    map[string]*failEntry
 }
 
@@ -270,6 +274,7 @@ func (s *Server) checkAuth(r *http.Request) bool {
 	}
 	if time.Now().After(exp) {
 		delete(s.sessions, c.Value)
+		delete(s.sessionInfo, c.Value)
 		return false
 	}
 	s.sessions[c.Value] = time.Now().Add(30 * 24 * time.Hour)
@@ -363,7 +368,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	got := hashPass(s.cfg.Salt, body.Pass)
 	userOK := subtle.ConstantTimeCompare([]byte(body.User), []byte(s.cfg.User)) == 1
 	passOK := subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
-	if !userOK || !passOK {
+	var info SessionInfo
+	valid := userOK && passOK
+	if valid {
+		info = SessionInfo{UserID: "admin", Role: "admin", Name: s.cfg.User, Login: s.cfg.User}
+	} else {
+		info, valid = s.authenticateEmployee(body.User, body.Pass)
+	}
+	if !valid {
 		lock := s.registerFail(ip)
 		if lock > 0 {
 			w.Header().Set("Content-Type", "application/json")
@@ -375,18 +387,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearFails(ip)
-	token := randomToken(24)
-	s.mu.Lock()
-	s.sessions[token] = time.Now().Add(30 * 24 * time.Hour)
-	s.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{
-		Name:     "wfm_session",
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		MaxAge:   30 * 24 * 3600,
-	})
+	s.createSession(w, r, info)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
@@ -395,6 +396,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie("wfm_session"); err == nil {
 		s.mu.Lock()
 		delete(s.sessions, c.Value)
+		delete(s.sessionInfo, c.Value)
 		s.mu.Unlock()
 	}
 	http.SetCookie(w, &http.Cookie{Name: "wfm_session", Value: "", Path: "/", MaxAge: -1})
@@ -451,8 +453,18 @@ func (s *Server) handleStatePut(w http.ResponseWriter, r *http.Request) {
 	}
 	s.state = incoming.State
 	s.rev = meta.Revision
-	if s.rev == 0 {
-		s.rev = 1
+	if s.rev == 0 { s.rev = 1 }
+	var directory struct { Users []User `json:"users"` }
+	if json.Unmarshal(s.state, &directory) == nil {
+		s.peopleMu.Lock()
+		for _, user := range directory.Users {
+			if account, exists := s.accounts[user.ID]; exists {
+				account.Name, account.Role, account.Active = user.Name, user.Role, user.Active
+				s.accounts[user.ID] = account
+			}
+		}
+		_ = s.saveAccountsLocked()
+		s.peopleMu.Unlock()
 	}
 	_ = s.persistState()
 	msg, _ := json.Marshal(map[string]json.RawMessage{"state": s.state})
@@ -526,9 +538,8 @@ func (s *Server) handleHolidaySource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	st := s.state
-	s.mu.Unlock()
+	st, err := s.backupForRequest(r)
+	if err != nil { http.Error(w, "state unavailable", http.StatusInternalServerError); return }
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="wfm-backup.json"`)
 	_, _ = w.Write(st)
@@ -540,9 +551,8 @@ func (s *Server) handleBackupTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	backup := append([]byte(nil), s.state...)
-	s.mu.Unlock()
+	backup, stateErr := s.backupForRequest(r)
+	if stateErr != nil { http.Error(w, `{"error":"Не удалось получить резервную копию"}`, http.StatusInternalServerError); return }
 
 	var settings struct {
 		Telegram struct {
@@ -550,7 +560,10 @@ func (s *Server) handleBackupTelegram(w http.ResponseWriter, r *http.Request) {
 			ChatID string `json:"chatId"`
 		} `json:"telegram"`
 	}
-	if err := json.Unmarshal(backup, &settings); err != nil {
+	var envelope struct { State json.RawMessage `json:"state"` }
+	settingsData := backup
+	if json.Unmarshal(backup, &envelope) == nil && len(envelope.State) > 0 { settingsData = envelope.State }
+	if err := json.Unmarshal(settingsData, &settings); err != nil {
 		http.Error(w, `{"error":"Не удалось прочитать данные WFM"}`, http.StatusInternalServerError)
 		return
 	}
@@ -633,32 +646,42 @@ func main() {
 		cfg:      cfg,
 		hub:      newHub(),
 		sessions: make(map[string]time.Time),
+		sessionInfo: make(map[string]SessionInfo),
+		accounts: make(map[string]EmployeeAccount),
+		invites: make(map[string]InviteRecord),
 		fails:    make(map[string]*failEntry),
 	}
 	srv.loadState()
+	srv.loadPeopleData()
 	startServices(srv)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/login", srv.handleLoginPage)
 	mux.HandleFunc("/api/login", srv.handleLogin)
+	mux.HandleFunc("/api/register", srv.handleRegister)
+	mux.HandleFunc("/invite/", srv.handleInvitePage)
+	mux.HandleFunc("/api/session", srv.requireAuth(srv.handleSession))
+	mux.HandleFunc("/api/admin/invitations", srv.requireAdmin(srv.handleCreateInvitation))
+	mux.HandleFunc("/api/admin/users/", srv.requireAdmin(srv.handleAdminUserRoutes))
 	mux.HandleFunc("/api/logout", srv.handleLogout)
 	mux.HandleFunc("/api/version", srv.handleVersion)
 	mux.HandleFunc("/api/holidays/source", srv.requireAuth(srv.handleHolidaySource))
 	mux.HandleFunc("/api/wfm/state", srv.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			srv.handleStateGet(w, r)
+			srv.handleScopedStateGet(w, r)
 		case http.MethodPut, http.MethodPost:
-			srv.handleStatePut(w, r)
+			srv.handleScopedStatePut(w, r)
 		default:
 			http.Error(w, "method", http.StatusMethodNotAllowed)
 		}
 	}))
-	mux.HandleFunc("/api/wfm/events", srv.requireAuth(srv.handleEvents))
+	mux.HandleFunc("/api/wfm/events", srv.requireAuth(srv.handleScopedEvents))
 	mux.HandleFunc("/api/wfm/backup", srv.requireAuth(srv.handleBackup))
+	mux.HandleFunc("/api/wfm/restore", srv.requireAdmin(srv.handleScopedRestore))
 	mux.HandleFunc("/api/wfm/backup/telegram", srv.requireAuth(srv.handleBackupTelegram))
-	mux.HandleFunc("/api/wfm/update/status", srv.requireAuth(srv.handleUpdateStatus))
-	mux.HandleFunc("/api/wfm/update", srv.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/wfm/update/status", srv.requireAuth(srv.requireAdmin(srv.handleUpdateStatus)))
+	mux.HandleFunc("/api/wfm/update", srv.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			srv.handleUpdateApply(w, r)
 			return

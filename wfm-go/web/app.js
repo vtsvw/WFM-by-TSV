@@ -14,7 +14,6 @@ import {
   formatISO,
   insights,
   liveFor,
-  makeBackup,
   migrate,
   parseHM,
   formatHM,
@@ -30,7 +29,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.6.8";
+const VERSION = "1.7.0";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -46,12 +45,17 @@ let flashTimer = null;
 let page = "schedule"; // schedule | stats | salary | vacation | settings | users
 let updateInfo = { available: false, latest: "", applying: false };
 let releaseNotesOpen = false;
+let currentUser = { id: "admin", role: "admin", name: "Администратор" };
+let lastInviteURL = "";
+let viewingEmployee = null;
 
 const RELEASE_NOTES = [
   "После успешного обновления через сайт показывается окно «Что нового» с изменениями текущей версии.",
   "Список изменений появляется только после обновления, при первом входе после него, и запоминается в этом браузере.",
   "При обычной авторизации и при чистой установке окно с изменениями не появляется.",
   "В разделе «Настройки → Бэкап» появилась отправка резервной копии напрямую в Telegram.",
+  "Добавлены приглашения сотрудников и отдельные личные кабинеты с индивидуальными графиками и данными.",
+  "Администратор может открывать и редактировать график каждого зарегистрированного сотрудника.",
 ];
 let holidayYear = null;
 let holidays = {};
@@ -123,6 +127,7 @@ function ensureExtras(s) {
       blocks: [],
     };
   }
+  if (!next.profile || typeof next.profile !== "object") next.profile = { name: "", role: "", phone: "", email: "" };
   if (!next.telegram || typeof next.telegram !== "object") {
     next.telegram = { token: "", chatId: "", enabled: false };
   }
@@ -159,7 +164,8 @@ async function persist() {
     return;
   }
   try {
-    const res = await fetch("/api/wfm/state", {
+    const endpoint = currentUser.role === "admin" && viewingEmployee ? `/api/admin/users/${encodeURIComponent(viewingEmployee.id)}/state` : "/api/wfm/state";
+    const res = await fetch(endpoint, {
       method: "PUT",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify({ state }),
@@ -600,24 +606,30 @@ function renderUsers() {
   const users = state.users || [];
   return `
     <section class="glass">
-      <div class="head">
-        <h1>Пользователи</h1>
-        <button class="btn primary" type="button" data-act="user-add">+ Добавить</button>
+      <div class="head"><h1>Люди</h1></div>
+      <p class="sub">Приглашение действует 48 часов и может быть использовано один раз. Сотрудник самостоятельно создаёт логин и пароль.</p>
+      <div class="section-title">Пригласить сотрудника</div>
+      <div class="row">
+        <input data-k="invite-name" type="text" maxlength="80" placeholder="Имя сотрудника">
+        <input data-k="invite-role" type="text" maxlength="80" placeholder="Должность (необязательно)">
+        <button class="btn primary" type="button" data-act="invite-create">Создать ссылку</button>
       </div>
+      ${lastInviteURL ? `<div class="suggest"><b>Ссылка готова</b><div class="sub" style="overflow-wrap:anywhere">${esc(lastInviteURL)}</div><button class="btn" type="button" data-act="invite-copy">Копировать ссылку</button></div>` : ""}
+      <div class="section-title">Сотрудники</div>
       <div class="stack">
-        ${users
-          .map((u) => {
-            const initials = (u.name || "?").slice(0, 1).toUpperCase();
-            return `<div class="user-row">
-              <div class="avatar">${esc(initials)}</div>
-              <div style="flex:1">
-                <input data-k="uname" data-id="${esc(u.id)}" type="text" value="${esc(u.name)}" style="width:100%;background:transparent;border:0;outline:none;font-weight:600">
-                <input data-k="urole" data-id="${esc(u.id)}" type="text" value="${esc(u.role || "")}" placeholder="Должность" style="width:100%;background:transparent;border:0;outline:none;font-size:12px;color:var(--muted)">
-              </div>
-              <button class="icon-btn" type="button" data-act="user-del" data-id="${esc(u.id)}">×</button>
-            </div>`;
-          })
-          .join("")}
+        ${users.length ? users.map((u) => {
+          const initials = (u.name || "?").slice(0, 1).toUpperCase();
+          return `<div class="user-row">
+            <div class="avatar">${esc(initials)}</div>
+            <div style="flex:1;min-width:0">
+              <input data-k="uname" data-id="${esc(u.id)}" type="text" value="${esc(u.name)}" style="width:100%;background:transparent;border:0;outline:none;font-weight:600">
+              <input data-k="urole" data-id="${esc(u.id)}" type="text" value="${esc(u.role || "")}" placeholder="Должность" style="width:100%;background:transparent;border:0;outline:none;font-size:12px;color:var(--muted)">
+              <div class="sub">${u.login ? "Логин: " + esc(u.login) + " · " : ""}${u.active ? "Аккаунт активен" : "Ожидает регистрации"}</div>
+            </div>
+            ${u.active && u.login ? `<button class="btn" type="button" data-act="user-open" data-id="${esc(u.id)}">График</button>` : ""}
+            <button class="icon-btn" type="button" data-act="user-del" data-id="${esc(u.id)}" title="Удалить сотрудника" aria-label="Удалить сотрудника">×</button>
+          </div>`;
+        }).join("") : `<p class="sub">Пока нет сотрудников. Создайте первую ссылку-приглашение.</p>`}
       </div>
     </section>
   `;
@@ -629,6 +641,15 @@ function renderSettings() {
   return `
     <section class="glass">
       <div class="head"><h1>Настройки</h1></div>
+      <div class="section-title">Личная информация</div>
+      <div class="row">
+        <input data-k="profile-name" type="text" maxlength="80" placeholder="Имя и фамилия" value="${esc(state.profile?.name || currentUser.name || "")}">
+        <input data-k="profile-role" type="text" maxlength="80" placeholder="Должность" value="${esc(state.profile?.role || "")}">
+      </div>
+      <div class="row">
+        <input data-k="profile-phone" type="tel" maxlength="40" placeholder="Телефон" value="${esc(state.profile?.phone || "")}">
+        <input data-k="profile-email" type="email" maxlength="120" placeholder="Электронная почта" value="${esc(state.profile?.email || "")}">
+      </div>
       <div class="section-title">График</div>
       <div class="row">
         <select data-k="schedule">
@@ -701,7 +722,7 @@ function updateLabel() {
 }
 
 async function showReleaseNotesAfterUpdate() {
-  if (mode !== "server") return;
+  if (mode !== "server" || currentUser.role !== "admin") return;
   const seenKey = `wfm-release-notes-seen:${VERSION}`;
   try {
     if (localStorage.getItem(seenKey) === "1") return;
@@ -736,6 +757,7 @@ function renderReleaseNotes() {
 }
 
 async function checkUpdate() {
+  if (currentUser.role !== "admin") return;
   try {
     const response = await fetch("/api/wfm/update", { headers: { accept: "application/json" }, cache: "no-store" });
     if (!response.ok) return;
@@ -753,9 +775,10 @@ function render() {
     { id: "stats", label: "Статистика" },
     { id: "salary", label: "Зарплата" },
     { id: "vacation", label: "Отпуска" },
-    { id: "users", label: "Люди" },
+    ...(currentUser.role === "admin" && !viewingEmployee ? [{ id: "users", label: "Люди" }] : []),
     { id: "settings", label: "Настройки" },
   ];
+  if ((currentUser.role !== "admin" || viewingEmployee) && page === "users") page = "schedule";
   let body = "";
   if (page === "schedule") body = renderSchedule();
   else if (page === "stats") body = renderStats();
@@ -779,9 +802,10 @@ function render() {
         <header class="top">
           <div>
             <div class="brand">WFM <span>by TSV</span></div>
-            <div class="sub">${pages.find((p) => p.id === page)?.label || ""}</div>
+            <div class="sub">${viewingEmployee ? `График сотрудника: ${esc(viewingEmployee.name)} · режим администратора` : `${esc(currentUser.name || "")} · ${currentUser.role === "admin" ? "Администратор" : "Личный кабинет"} · ${pages.find((p) => p.id === page)?.label || ""}`}</div>
           </div>
           <div class="tools">
+            ${viewingEmployee ? `<button class="btn" type="button" data-act="employee-back">К списку людей</button>` : ""}
             <div class="${link.startsWith("Нет") ? "pill warn" : "pill"}">${esc(link)}</div>
             <button class="btn" type="button" data-act="logout">Выйти</button>
           </div>
@@ -789,7 +813,7 @@ function render() {
         ${body}
         <div class="footer">
           <span>Версия: ${VERSION}</span>
-          <button class="btn glass-btn ${updateInfo.available ? "shimmer" : ""}" type="button" data-act="update" ${updateInfo.applying ? "disabled" : ""}>${updateLabel()}</button>
+          ${currentUser.role === "admin" ? `<button class="btn glass-btn ${updateInfo.available ? "shimmer" : ""}" type="button" data-act="update" ${updateInfo.applying ? "disabled" : ""}>${updateLabel()}</button>` : ""}
           <a href="/api/logout">Выйти</a>
         </div>
         ${flash ? `<div class="flash">${esc(flash)}</div>` : ""}
@@ -845,12 +869,17 @@ root.addEventListener("click", (event) => {
   else if (act === "reset-tpl") commit(reduceResetTemplate(state), "Шаблон сброшен.");
   else if (act === "auto" && selected) commit(reduceResetDayBreaks(state, selected), "Авторасстановка.");
   else if (act === "backup") {
-    const blob = new Blob([makeBackup(state)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `wfm-backup-${formatDate(new Date())}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    fetch("/api/wfm/backup", { headers: { accept: "application/json" }, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Не удалось скачать резервную копию");
+        const blob = await response.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `wfm-backup-${formatDate(new Date())}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      })
+      .catch((error) => note(error.message));
   } else if (act === "backup-telegram") {
     btn.disabled = true;
     fetch("/api/wfm/backup/telegram", { method: "POST", headers: { accept: "application/json" } })
@@ -943,12 +972,67 @@ root.addEventListener("click", (event) => {
     const pct = Number(btn.dataset.pct);
     if (![0, 10, 20, 30].includes(pct)) return;
     commit({ ...state, salary: { ...(state.salary || {}), bonusPct: pct } });
-  } else if (act === "user-add") {
-    const users = [...(state.users || []), { id: uid("u"), name: "Новый", role: "Оператор", active: true }];
-    commit({ ...state, users }, "Пользователь добавлен");
+  } else if (act === "invite-create") {
+    if (currentUser.role !== "admin") return;
+    const name = root.querySelector('[data-k="invite-name"]')?.value?.trim() || "";
+    const role = root.querySelector('[data-k="invite-role"]')?.value?.trim() || "Сотрудник";
+    if (!name) { note("Укажите имя сотрудника"); return; }
+    btn.disabled = true;
+    fetch("/api/admin/invitations", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ name, role }) })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Не удалось создать приглашение");
+        lastInviteURL = data.url || "";
+        const usersResponse = await fetch("/api/wfm/state", { cache: "no-store" });
+        if (usersResponse.ok) {
+          const payload = await usersResponse.json();
+          if (payload.state) state = ensureExtras(migrate(payload.state));
+        }
+        render();
+        note("Ссылка создана. Отправьте её сотруднику.");
+      })
+      .catch((error) => note(error.message))
+      .finally(() => { btn.disabled = false; });
+  } else if (act === "invite-copy") {
+    if (lastInviteURL && navigator.clipboard?.writeText) navigator.clipboard.writeText(lastInviteURL).then(() => note("Ссылка скопирована")).catch(() => note("Не удалось скопировать ссылку"));
+    else note(lastInviteURL || "Сначала создайте приглашение");
+  } else if (act === "user-open") {
+    if (currentUser.role !== "admin") return;
+    const person = (state.users || []).find((u) => u.id === btn.dataset.id);
+    if (!person || !person.active) return;
+    fetch("/api/admin/users/" + encodeURIComponent(person.id) + "/state", { headers: { accept: "application/json" }, cache: "no-store" })
+      .then(async (response) => {
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok || !payload.state) throw new Error(payload.error || "Не удалось открыть график сотрудника");
+        viewingEmployee = { id: person.id, name: person.name, role: person.role };
+        state = ensureExtras(migrate(payload.state));
+        page = "schedule";
+        selected = today;
+        render();
+      })
+      .catch((error) => note(error.message));
+  } else if (act === "employee-back") {
+    fetch("/api/wfm/state", { headers: { accept: "application/json" }, cache: "no-store" })
+      .then(async (response) => {
+        const payload = await response.json();
+        if (!response.ok || !payload.state) throw new Error("Не удалось вернуться к общему графику");
+        viewingEmployee = null;
+        state = ensureExtras(migrate(payload.state));
+        page = "users";
+        render();
+      })
+      .catch((error) => note(error.message));
   } else if (act === "user-del") {
-    const users = (state.users || []).filter((u) => u.id !== btn.dataset.id);
-    commit({ ...state, users });
+    if (currentUser.role !== "admin") return;
+    if (!confirm("Удалить сотрудника и его личный график?")) return;
+    fetch("/api/admin/users/" + encodeURIComponent(btn.dataset.id), { method: "DELETE", headers: { accept: "application/json" } })
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Не удалось удалить сотрудника");
+        const users = (state.users || []).filter((u) => u.id !== btn.dataset.id);
+        commit({ ...state, users }, "Сотрудник удалён");
+      })
+      .catch((error) => note(error.message));
   } else if (act === "vac-save-bal") {
     const input = root.querySelector('[data-k="vbal"]');
     const balance = Math.round((Number(String(input?.value ?? "").replace(",", ".")) || 0) * 100) / 100;
@@ -1038,6 +1122,11 @@ root.addEventListener("change", (event) => {
   } else if (key === "dend" && selected) {
     const day = resolveDay(state, selected);
     commit(reduceDayClock(state, selected, day.start, input.value));
+  } else if (key === "profile-name" || key === "profile-role" || key === "profile-phone" || key === "profile-email") {
+    const field = key.replace("profile-", "");
+    const profile = { ...(state.profile || {}), [field]: input.value };
+    if (field === "name" && input.value.trim()) { if (viewingEmployee) viewingEmployee.name = input.value.trim(); else currentUser.name = input.value.trim(); }
+    commit({ ...state, profile });
   } else if (key === "gross") {
     const gross = Math.max(0, Math.round(Number(String(input.value).replace(",", ".")) || 0));
     commit({ ...state, salary: { ...(state.salary || {}), gross } });
@@ -1057,11 +1146,24 @@ root.addEventListener("change", (event) => {
     const users = (state.users || []).map((u) => (u.id === input.dataset.id ? { ...u, role: input.value } : u));
     commit({ ...state, users });
   } else if (input.dataset.act === "restore" && input.files?.[0]) {
-    input.files[0].text().then((text) => {
+    input.files[0].text().then(async (text) => {
       try {
-        commit(ensureExtras(migrate(JSON.parse(text))), "Бэкап восстановлен.");
-      } catch {
-        note("Файл не похож на бэкап WFM.");
+        const parsed = JSON.parse(text);
+        if (currentUser.role === "admin") {
+          const response = await fetch("/api/wfm/restore", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: text });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || "Не удалось восстановить резервную копию");
+          const stateResponse = await fetch("/api/wfm/state", { cache: "no-store" });
+          const payload = await stateResponse.json();
+          if (payload.state) state = ensureExtras(migrate(payload.state));
+          render();
+          note(result.message || "Бэкап восстановлен.");
+        } else {
+          if (parsed.format === "wfm-full-backup-v1") throw new Error("Полную резервную копию может восстановить только администратор");
+          commit(ensureExtras(migrate(parsed)), "Личный бэкап восстановлен.");
+        }
+      } catch (error) {
+        note(error.message || "Файл не похож на бэкап WFM.");
       }
     });
   }
@@ -1229,6 +1331,9 @@ async function boot() {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   try {
+    const sessionResponse = await fetch("/api/session", { headers: { accept: "application/json" }, cache: "no-store" });
+    if (sessionResponse.status === 401) { location.href = "/login"; return; }
+    if (sessionResponse.ok) currentUser = await sessionResponse.json();
     const response = await fetch("/api/wfm/state", { headers: { accept: "application/json" }, cache: "no-store" });
     if (response.status === 401) {
       location.href = "/login";
@@ -1244,7 +1349,7 @@ async function boot() {
       stream.onmessage = (event) => {
         try {
           const payload = JSON.parse(event.data);
-          if (!payload.state || dragging) return;
+          if (!payload.state || dragging || viewingEmployee) return;
           const next = ensureExtras(migrate(payload.state));
           if (next.revision > state.revision) {
             state = next;
@@ -1278,7 +1383,7 @@ async function boot() {
   }
   render();
   syncHolidays(view.year);
-  if (mode === "server") {
+  if (mode === "server" && currentUser.role === "admin") {
     checkUpdate();
     showReleaseNotesAfterUpdate();
   }

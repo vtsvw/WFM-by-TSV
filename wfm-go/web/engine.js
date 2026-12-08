@@ -124,6 +124,7 @@ export function defaultState() {
     learning: {},
     days: {},
     users: [{ id: "u1", name: "Я", role: "Оператор", active: true }],
+    profile: { name: "", role: "", phone: "", email: "" },
     salary: { gross: 0, bonusPct: 0 },
     vacation: { balance: 0, accrualPerMonth: 2.33, lastAccrual: "2026-11-01", blocks: [] },
   };
@@ -178,6 +179,7 @@ function normalizeUsers(raw) {
     name: typeof item?.name === "string" && item.name.trim() ? item.name.trim().slice(0, 40) : "Сотрудник",
     role: typeof item?.role === "string" ? item.role.slice(0, 40) : "",
     active: item?.active !== false,
+    login: typeof item?.login === "string" ? item.login.slice(0, 32) : "",
   }));
 }
 
@@ -231,6 +233,12 @@ export function migrate(source) {
     learning: {},
     days: {},
     users: normalizeUsers(source.users),
+    profile: {
+      name: typeof source.profile?.name === "string" ? source.profile.name.slice(0, 80) : "",
+      role: typeof source.profile?.role === "string" ? source.profile.role.slice(0, 80) : "",
+      phone: typeof source.profile?.phone === "string" ? source.profile.phone.slice(0, 40) : "",
+      email: typeof source.profile?.email === "string" ? source.profile.email.slice(0, 120) : "",
+    },
     salary: normalizeSalary(source.salary),
     vacation: normalizeVacation(source.vacation),
     telegram: normalizeTelegram(source.telegram),
