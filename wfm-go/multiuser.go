@@ -210,9 +210,11 @@ func (s *Server) handleScopedRestore(w http.ResponseWriter, r *http.Request) {
 	var meta struct { Revision int64 "json:\"revision\"" }
 	_ = json.Unmarshal(s.state, &meta)
 	s.rev = meta.Revision
+	s.peopleMu.Lock()
 	for token, session := range s.sessionInfo {
 		if session.Role == "employee" { if _, exists := s.accounts[session.UserID]; !exists { delete(s.sessionInfo, token); delete(s.sessions, token) } }
 	}
+	s.peopleMu.Unlock()
 	err = s.persistState()
 	s.mu.Unlock()
 	if err != nil { http.Error(w, "{\"error\":\"Профили восстановлены, но не удалось записать общее состояние\"}", http.StatusInternalServerError); return }
@@ -418,7 +420,7 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) 
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") || strings.TrimSpace(s.cfg.Domain) != "" { scheme = "https" }
 	host := strings.TrimSpace(s.cfg.Domain)
 	if host == "" { host = r.Host }
-	host = strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+	host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://"), "/")
 	url := scheme + "://" + host + "/invite/" + token
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok":true, "url":url, "expiresAt":invite.ExpiresAt})
@@ -426,7 +428,7 @@ func (s *Server) handleCreateInvitation(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete { http.Error(w, "{\"error\":\"method\"}", http.StatusMethodNotAllowed); return }
 	id := strings.TrimPrefix(r.URL.Path, "/api/admin/users/")
-	if id == "" || strings.ContainsAny(id, "/\\") { http.Error(w, "{\"error\":\"invalid id\"}", http.StatusBadRequest); return }
+	if id == "" || id == "admin" || strings.ContainsAny(id, "/\\") { http.Error(w, "{\"error\":\"invalid id\"}", http.StatusBadRequest); return }
 	s.peopleMu.Lock()
 	delete(s.accounts, id)
 	for key, invite := range s.invites { if invite.ID == id { delete(s.invites, key) } }
