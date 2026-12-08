@@ -14,7 +14,6 @@ import {
   formatISO,
   insights,
   liveFor,
-  makeBackup,
   migrate,
   parseHM,
   formatHM,
@@ -865,12 +864,17 @@ root.addEventListener("click", (event) => {
   else if (act === "reset-tpl") commit(reduceResetTemplate(state), "Шаблон сброшен.");
   else if (act === "auto" && selected) commit(reduceResetDayBreaks(state, selected), "Авторасстановка.");
   else if (act === "backup") {
-    const blob = new Blob([makeBackup(state)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `wfm-backup-${formatDate(new Date())}.json`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    fetch("/api/wfm/backup", { headers: { accept: "application/json" }, cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Не удалось скачать резервную копию");
+        const blob = await response.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `wfm-backup-${formatDate(new Date())}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      })
+      .catch((error) => note(error.message));
   } else if (act === "backup-telegram") {
     btn.disabled = true;
     fetch("/api/wfm/backup/telegram", { method: "POST", headers: { accept: "application/json" } })
@@ -1111,11 +1115,24 @@ root.addEventListener("change", (event) => {
     const users = (state.users || []).map((u) => (u.id === input.dataset.id ? { ...u, role: input.value } : u));
     commit({ ...state, users });
   } else if (input.dataset.act === "restore" && input.files?.[0]) {
-    input.files[0].text().then((text) => {
+    input.files[0].text().then(async (text) => {
       try {
-        commit(ensureExtras(migrate(JSON.parse(text))), "Бэкап восстановлен.");
-      } catch {
-        note("Файл не похож на бэкап WFM.");
+        const parsed = JSON.parse(text);
+        if (currentUser.role === "admin") {
+          const response = await fetch("/api/wfm/restore", { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: text });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || "Не удалось восстановить резервную копию");
+          const stateResponse = await fetch("/api/wfm/state", { cache: "no-store" });
+          const payload = await stateResponse.json();
+          if (payload.state) state = ensureExtras(migrate(payload.state));
+          render();
+          note(result.message || "Бэкап восстановлен.");
+        } else {
+          if (parsed.format === "wfm-full-backup-v1") throw new Error("Полную резервную копию может восстановить только администратор");
+          commit(ensureExtras(migrate(parsed)), "Личный бэкап восстановлен.");
+        }
+      } catch (error) {
+        note(error.message || "Файл не похож на бэкап WFM.");
       }
     });
   }
