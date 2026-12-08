@@ -88,13 +88,25 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request, info Sess
 	secure := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{Name:"wfm_session", Value:token, Path:"/", HttpOnly:true, Secure:secure, SameSite:http.SameSiteLaxMode, MaxAge:30*24*3600})
 }
+func hashEmployeePass(salt, pass string) string {
+	value := sha256.Sum256([]byte(salt + ":" + pass))
+	buf := make([]byte, 0, len(value)+len(salt))
+	for i := 0; i < 120000; i++ {
+		buf = buf[:0]
+		buf = append(buf, value[:]...)
+		buf = append(buf, salt...)
+		value = sha256.Sum256(buf)
+	}
+	return hex.EncodeToString(value[:])
+}
+
 func (s *Server) authenticateEmployee(login, pass string) (SessionInfo, bool) {
 	s.peopleMu.Lock()
 	defer s.peopleMu.Unlock()
 	needle := strings.ToLower(strings.TrimSpace(login))
 	for _, account := range s.accounts {
 		if !account.Active || strings.ToLower(account.Login) != needle { continue }
-		got := hashPass(account.Salt, pass)
+		got := hashEmployeePass(account.Salt, pass)
 		if subtle.ConstantTimeCompare([]byte(got), []byte(account.PassHash)) == 1 {
 			return SessionInfo{UserID:account.ID, Role:"employee", Name:account.Name, Login:account.Login}, true
 		}
@@ -385,7 +397,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	salt := randomToken(16)
-	account := EmployeeAccount{ID:invite.ID, Login:body.Login, Name:invite.Name, Role:invite.Role, PassHash:hashPass(salt, body.Pass), Salt:salt, Active:true}
+	account := EmployeeAccount{ID:invite.ID, Login:body.Login, Name:invite.Name, Role:invite.Role, PassHash:hashEmployeePass(salt, body.Pass), Salt:salt, Active:true}
 	s.accounts[account.ID] = account
 	delete(s.invites, key)
 	if err := s.saveAccountsLocked(); err != nil {
