@@ -662,7 +662,7 @@ func main() {
 	mux.HandleFunc("/invite/", srv.handleInvitePage)
 	mux.HandleFunc("/api/session", srv.requireAuth(srv.handleSession))
 	mux.HandleFunc("/api/admin/invitations", srv.requireAdmin(srv.handleCreateInvitation))
-	mux.HandleFunc("/api/admin/users/", srv.requireAdmin(srv.handleAdminDeleteUser))
+	mux.HandleFunc("/api/admin/users/", srv.requireAdmin(srv.handleAdminUserRoutes))
 	mux.HandleFunc("/api/logout", srv.handleLogout)
 	mux.HandleFunc("/api/version", srv.handleVersion)
 	mux.HandleFunc("/api/holidays/source", srv.requireAuth(srv.handleHolidaySource))
