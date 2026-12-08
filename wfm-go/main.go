@@ -528,7 +528,7 @@ func (s *Server) handleHolidaySource(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBackup(w http.ResponseWriter, r *http.Request) {
-	st, err := s.stateForRequest(r)
+	st, err := s.backupForRequest(r)
 	if err != nil { http.Error(w, "state unavailable", http.StatusInternalServerError); return }
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="wfm-backup.json"`)
@@ -541,7 +541,7 @@ func (s *Server) handleBackupTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backup, stateErr := s.stateForRequest(r)
+	backup, stateErr := s.backupForRequest(r)
 	if stateErr != nil { http.Error(w, `{"error":"Не удалось получить резервную копию"}`, http.StatusInternalServerError); return }
 
 	var settings struct {
@@ -665,6 +665,7 @@ func main() {
 	}))
 	mux.HandleFunc("/api/wfm/events", srv.requireAuth(srv.handleScopedEvents))
 	mux.HandleFunc("/api/wfm/backup", srv.requireAuth(srv.handleBackup))
+	mux.HandleFunc("/api/wfm/restore", srv.requireAdmin(srv.handleScopedRestore))
 	mux.HandleFunc("/api/wfm/backup/telegram", srv.requireAuth(srv.handleBackupTelegram))
 	mux.HandleFunc("/api/wfm/update/status", srv.requireAuth(srv.requireAdmin(srv.handleUpdateStatus)))
 	mux.HandleFunc("/api/wfm/update", srv.requireAdmin(func(w http.ResponseWriter, r *http.Request) {
