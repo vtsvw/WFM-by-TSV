@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const AppVersion = "1.7.4"
+const AppVersion = "1.7.6"
 
 //go:embed web/*
 var webRoot embed.FS
