@@ -29,23 +29,23 @@ jobs:
       - name: Verify version and tests
         working-directory: wfm-go
         run: |
-          VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\\1/p' main.go | head -n1)"
-          [[ "$VERSION" =~ ^[0-9]+\\.[0-9]+\\.[0-9]+$ ]]
+          VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\1/p' main.go | head -n1)"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           go test ./...
           go vet ./...
       - name: Build executable
         working-directory: wfm-go
         env:
-          GOOS: \${{ matrix.goos }}
-          GOARCH: \${{ matrix.goarch }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o "dist/\${{ matrix.name }}" .
+          go build -trimpath -ldflags="-s -w" -o "dist/${{ matrix.name }}" .
       - uses: actions/upload-artifact@v4
         with:
-          name: \${{ matrix.name }}
-          path: wfm-go/dist/\${{ matrix.name }}
+          name: ${{ matrix.name }}
+          path: wfm-go/dist/${{ matrix.name }}
           if-no-files-found: error
           retention-days: 1
   publish:
@@ -57,7 +57,7 @@ jobs:
         name: Determine release tag from source version
         working-directory: wfm-go
         run: |
-          VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\\1/p' main.go | head -n1)"
+          VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\1/p' main.go | head -n1)"
           echo "tag=v.$VERSION" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
@@ -65,7 +65,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: \${{ steps.meta.outputs.tag }}
-          target_commitish: \${{ github.sha }}
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: release-assets/*
           generate_release_notes: true
