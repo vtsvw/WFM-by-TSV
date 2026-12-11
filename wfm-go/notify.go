@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"time"
 )
@@ -22,7 +23,17 @@ type nDay struct {
 	Breaks []nBreak `json:"breaks"`
 }
 
+type nLearningSample struct {
+	At float64 `json:"at"`
+}
+
+type nLearningSlot struct {
+	Samples []nLearningSample `json:"samples"`
+}
+
 type nState struct {
+	LearnEnabled bool `json:"learnEnabled"`
+	Learning map[string]nLearningSlot `json:"learning"`
 	Start      string          `json:"start"`
 	End        string          `json:"end"`
 	Anchor     string          `json:"anchor"`
@@ -89,14 +100,46 @@ func isSecondPair(iso string, st nState) bool {
 
 func plannedBreaks(st nState, iso string, dur int) []nBreak {
 	if d, ok := st.Days[iso]; ok && len(d.Breaks) > 0 {
-		return normalizeBreakSet(d.Breaks, dur, false)
+		return normalizeBreakSet(d.Breaks, dur, false, st)
 	}
-	return normalizeBreakSet(st.Breaks, dur, true)
+	return normalizeBreakSet(st.Breaks, dur, true, st)
+}
+
+// learnedBreakAt mirrors engine.js blendSlot.
+func learnedBreakAt(st nState, id string, templateAt float64) float64 {
+	if !st.LearnEnabled || st.Learning == nil { return templateAt }
+	values := make([]float64, 0, len(st.Learning[id].Samples))
+	for _, sample := range st.Learning[id].Samples {
+		if sample.At >= 0 && sample.At <= 100 { values = append(values, sample.At) }
+	}
+	if len(values) == 0 { return templateAt }
+	med := medianFloat(values)
+	weight := math.Min(.9, float64(len(values))/6)
+	if quantileFloat(values, .75)-quantileFloat(values, .25) > 12 { weight *= .55 }
+	return math.Max(0, math.Min(100, math.Round(templateAt*(1-weight)+med*weight)))
+}
+
+func medianFloat(values []float64) float64 {
+	sorted := append([]float64(nil), values...)
+	sort.Float64s(sorted)
+	mid := len(sorted)/2
+	if len(sorted)%2 == 1 { return sorted[mid] }
+	return (sorted[mid-1]+sorted[mid])/2
+}
+
+func quantileFloat(values []float64, p float64) float64 {
+	sorted := append([]float64(nil), values...)
+	sort.Float64s(sorted)
+	if len(sorted) == 0 { return 0 }
+	idx := float64(len(sorted)-1)*p
+	lo, hi := int(math.Floor(idx)), int(math.Ceil(idx))
+	if lo == hi { return sorted[lo] }
+	return sorted[lo]+(sorted[hi]-sorted[lo])*(idx-float64(lo))
 }
 
 // normalizeBreakSet keeps the same v1.0.3 percentage positions while enforcing
 // the fixed-break contract: three 10-minute breaks and one 30-minute lunch.
-func normalizeBreakSet(in []nBreak, dur int, fromPercent bool) []nBreak {
+func normalizeBreakSet(in []nBreak, dur int, fromPercent bool, st nState) []nBreak {
 	defaults := []nBreak{
 		{ID: "b1", Name: "Перерыв 1", Kind: "rest", At: 16, Minutes: 10},
 		{ID: "lunch", Name: "Обед", Kind: "lunch", At: 50, Minutes: 30},
@@ -143,19 +186,16 @@ func normalizeBreakSet(in []nBreak, dur int, fromPercent bool) []nBreak {
 		}
 
 		item := slot
+		templateAt := slot.At
 		if index >= 0 {
 			used[index] = true
 			source := in[index]
-			if source.ID != "" {
-				item.ID = source.ID
-			}
-			if fromPercent {
-				item.Offset = int(source.At / 100 * float64(dur))
-			} else {
-				item.Offset = source.Offset
-			}
-		} else {
-			item.Offset = int(slot.At / 100 * float64(dur))
+			if source.ID != "" { item.ID = source.ID }
+			if fromPercent { templateAt = source.At } else { item.Offset = source.Offset }
+		}
+		item.At = learnedBreakAt(st, item.ID, templateAt)
+		if fromPercent || index < 0 {
+			item.Offset = int(math.Round(item.At / 100 * float64(dur)))
 		}
 		item.Minutes = slot.Minutes
 		item.Name = slot.Name
