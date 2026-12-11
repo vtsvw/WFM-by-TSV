@@ -257,7 +257,7 @@ sleep 1
 write_status "running" "Запуск официального установщика GitHub…" "$CURRENT_VERSION"
 ARCHIVE="$(mktemp --suffix=.zip)"
 trap 'rm -f "$ARCHIVE"' EXIT
-curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/\${RELEASE_TAG}.zip" -o "$ARCHIVE"
+curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/${RELEASE_TAG}.zip" -o "$ARCHIVE"
 UPDATE_BIN="/usr/local/bin/wfm-update"
 if [[ ! -x "$UPDATE_BIN" ]]; then UPDATE_BIN="/opt/wfm/deploy/bin/wfm-update"; fi
 [[ -x "$UPDATE_BIN" ]] || { echo "Не найден wfm-update" >&2; exit 1; }
