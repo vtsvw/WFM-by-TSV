@@ -483,3 +483,23 @@ a { color: var(--accent); }
 .release-notes-caption { margin:0 0 16px; color:var(--muted); font-size:13px; }
 .release-notes-list { margin:0; padding-left:22px; display:grid; gap:12px; line-height:1.5; font-size:14px; }
 .release-notes-done { width:100%; margin-top:22px; }
+
+
+/* Compact per-day note */
+.day-note { margin-top: 10px; display: grid; gap: 5px; }
+.day-note > label { color: var(--muted); font-size: 11px; }
+.day-note-control {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  padding: 0 10px; border: 1px solid var(--stroke); border-radius: 10px;
+  background: var(--glass);
+}
+.day-note-control input {
+  flex: 1; min-width: 0; width: 100%; padding: 9px 0; border: 0; outline: none;
+  background: transparent; color: var(--text); font: inherit; font-size: 12px;
+}
+.day-note-control input::placeholder { color: var(--muted); opacity: .75; }
+.day-note-count { color: var(--muted); font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cell .note-mark {
+  display: inline-block; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent); opacity: .85;
+}

@@ -151,6 +151,10 @@ function normalizeOverride(raw, state) {
   if (typeof raw.status === "string") out.status = raw.status;
   if (typeof raw.start === "string") out.start = raw.start;
   if (typeof raw.end === "string") out.end = raw.end;
+  if (typeof raw.note === "string") {
+    const note = Array.from(raw.note.trim()).slice(0, 60).join("");
+    if (note) out.note = note;
+  }
   if (Array.isArray(raw.breaks)) {
     out.breaks = raw.breaks.length
       ? normalizeDayBreakSet(raw.breaks, state, out.start || state.start, out.end || state.end)
@@ -460,6 +464,7 @@ export function resolveDay(state, date) {
     cycleWork,
     breaks,
     breaksCustom: breaksCustom || !!ov.breaksCustom,
+    note: typeof ov.note === "string" ? ov.note : "",
   };
 }
 
@@ -633,11 +638,23 @@ export function reduceStatus(state, date, status) {
   if (status === "auto") {
     const cur = { ...days[date] };
     delete cur.status;
-    if (!cur.start && !cur.end && !cur.breaks) delete days[date];
+    if (!cur.start && !cur.end && !cur.breaks && !cur.note) delete days[date];
     else days[date] = cur;
   } else {
     days[date] = { ...days[date], status };
   }
+  return migrate({ ...state, days });
+}
+
+export function reduceDayNote(state, date, note) {
+  if (!isDate(date)) return state;
+  const days = ensureDay(state, date);
+  const cur = { ...days[date] };
+  const value = Array.from(String(note ?? "").trim()).slice(0, 60).join("");
+  if (value) cur.note = value;
+  else delete cur.note;
+  if (!cur.status && !cur.start && !cur.end && !cur.breaks && !cur.note) delete days[date];
+  else days[date] = cur;
   return migrate({ ...state, days });
 }
 
@@ -678,7 +695,7 @@ export function reduceResetDayBreaks(state, date) {
     const samples = (learning[id].samples || []).filter((s) => s.date !== date);
     learning[id] = { samples };
   }
-  if (!cur.status && !cur.start && !cur.end) delete days[date];
+  if (!cur.status && !cur.start && !cur.end && !cur.note) delete days[date];
   else days[date] = cur;
   return migrate({ ...state, days, learning });
 }
