@@ -3,12 +3,17 @@
 # Использование: wfm-update [/path/to/WFM-by-TSV-1.6.3-rebuilt.zip]
 set -Eeuo pipefail
 
-# Без аргумента скачивает исходники из основной ветки GitHub и обновляет из архива.
+# Без аргумента получает последний стабильный релиз и обновляет строго по его тегу.
 if [[ $# -eq 0 ]]; then
   BOOT_TMP="$(mktemp -d)"
   trap 'rm -rf "$BOOT_TMP"' EXIT
+  TAG="$(curl -fsSL --retry 2 --connect-timeout 15 --max-time 30 \
+    -H 'Accept: application/vnd.github+json' \
+    https://api.github.com/repos/vtsvw/WFM-by-TSV/releases/latest | \
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))')"
+  [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || { echo "GitHub вернул некорректный тег релиза: $TAG" >&2; exit 1; }
   curl -fL --retry 2 --connect-timeout 15 --max-time 300 \
-    "https://github.com/vtsvw/WFM-by-TSV/archive/refs/heads/main.zip" -o "$BOOT_TMP/source.zip"
+    "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/$TAG.zip" -o "$BOOT_TMP/source.zip"
   "$0" "$BOOT_TMP/source.zip"
   exit $?
 fi
