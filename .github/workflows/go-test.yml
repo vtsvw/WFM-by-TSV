@@ -23,6 +23,8 @@ jobs:
         working-directory: wfm-go
       - run: node --input-type=module --check < web/app.js
         working-directory: wfm-go
+      - run: bash -n deploy/install.sh deploy/bin/wfm-update
+        working-directory: wfm-go
 
   build:
     name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
