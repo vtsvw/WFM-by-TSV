@@ -1,5 +1,5 @@
-const CACHE = "wfm-1.7.1";
-const FILES = ["/", "/index.html", "/app.css", "/app.js", "/engine.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE = "wfm-1.7.4";
+const FILES = ["/", "/index.html", "/app.css", "/app.js", "/engine.js", "/holidays-ru.json", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()));

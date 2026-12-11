@@ -29,7 +29,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.7.3";
+const VERSION = "1.7.4";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -50,6 +50,8 @@ let lastInviteURL = "";
 let viewingEmployee = null;
 
 const RELEASE_NOTES = [
+  "Встроен российский производственный календарь на 2023–2027 годы: праздники, переносы выходных, рабочие выходные и сокращённые дни.",
+  "Календарь праздников работает без обращения к внешним сайтам и не зависит от доступности КонсультантПлюс.",
   "Обновление загружает исходники только из тега опубликованного релиза и сверяет номер версии перед установкой.",
   "При ошибке проверки приложение автоматически возвращает предыдущую рабочую версию.",
   "После успешного обновления через сайт показывается окно «Что нового» с изменениями текущей версии.",
@@ -61,6 +63,8 @@ const RELEASE_NOTES = [
 ];
 let holidayYear = null;
 let holidays = {};
+let holidayKinds = {};
+let holidayDataPromise = null;
 
 const RU_FIXED_HOLIDAYS = {
   "01-01": "Новогодние каникулы", "01-02": "Новогодние каникулы",
@@ -77,35 +81,32 @@ function fixedHolidays(year) {
 }
 
 async function syncHolidays(year) {
-  const fallback = fixedHolidays(year);
-  holidays = { ...fallback };
+  holidays = { ...fixedHolidays(year) };
+  holidayKinds = {};
   holidayYear = year;
   try {
-    const cacheKey = `wfm-consultant-holidays-${year}`;
-    const cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
-    if (cached && Date.now() - cached.savedAt < 30 * 86400000 && cached.items) {
-      holidays = { ...fallback, ...cached.items };
-    } else if (mode === "server") {
-      const response = await fetch(`/api/holidays/source?year=${year}`);
-      if (!response.ok) throw new Error(`ConsultantPlus HTTP ${response.status}`);
-      const html = await response.text();
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      const content = doc.body?.innerText || doc.body?.textContent || "";
-      const section = content.split(`Нерабочие праздничные дни в ${year} году`)[1]?.split("Перенос выходных дней")[0] || "";
-      const monthNumbers = { января: "01", февраля: "02", марта: "03", апреля: "04", мая: "05", июня: "06", июля: "07", августа: "08", сентября: "09", октября: "10", ноября: "11", декабря: "12" };
-      const parsed = {};
-      const re = /([0-9,\s]+)\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s*[—–-]\s*([^\n;]+)/g;
-      let match;
-      while ((match = re.exec(section))) {
-        const days = match[1].match(/\d+/g) || [];
-        for (const d of days) parsed[`${year}-${monthNumbers[match[2]]}-${String(Number(d)).padStart(2, "0")}`] = match[3].trim();
-      }
-      if (!Object.keys(parsed).length) throw new Error("Не удалось разобрать раздел праздников КонсультантПлюс");
-      holidays = { ...fallback, ...parsed };
-      localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), items: parsed }));
+    if (!holidayDataPromise) {
+      holidayDataPromise = fetch("/holidays-ru.json", { cache: "force-cache" }).then((response) => {
+        if (!response.ok) throw new Error(`Встроенный календарь: HTTP ${response.status}`);
+        return response.json();
+      });
     }
+    const calendar = await holidayDataPromise;
+    const yearData = calendar.years?.[String(year)];
+    if (!yearData) throw new Error(`Во встроенном календаре нет данных за ${year} год`);
+    const addEntries = (items, kind, outline = false) => {
+      for (const item of items || []) {
+        const iso = `${year}-${String(item.month + 1).padStart(2, "0")}-${String(item.day).padStart(2, "0")}`;
+        if (outline || !holidays[iso]) holidays[iso] = item.name;
+        holidayKinds[iso] = kind;
+      }
+    };
+    addEntries(yearData.holidays, "holiday", true);
+    addEntries(yearData.transferredHolidays, "transfer");
+    addEntries(yearData.workingHolidays, "working");
+    addEntries(yearData.shortDays, "short");
   } catch (error) {
-    console.warn("Не удалось синхронизировать производственный календарь КонсультантПлюс; федеральные даты сохранены:", error);
+    console.warn("Не удалось загрузить встроенный производственный календарь; используются федеральные даты:", error);
   }
   if (view.year === year) render();
 }
@@ -419,7 +420,7 @@ function renderSchedule() {
     const item = resolveDay(state, iso);
     const holidayName = holidays[iso] || "";
     cells.push(
-      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${holidayName ? " holiday" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
+      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${(["holiday", "transfer"].includes(holidayKinds[iso]) || (!holidayKinds[iso] && Boolean(holidayName))) ? " holiday" : ""}${holidayKinds[iso] === "working" ? " working-day" : ""}${holidayKinds[iso] === "short" ? " short-day" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
     );
   }
   const live = today ? liveFor(resolveDay(state, today), new Date()) : null;

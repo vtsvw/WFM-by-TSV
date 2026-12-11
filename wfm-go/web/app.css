@@ -437,6 +437,9 @@ a { color: var(--accent); }
 .year-nav { min-width:34px; padding:6px 10px; font-size:20px; line-height:1; }
 .cell.holiday .num { width:27px; height:27px; border:2px solid #facc15; border-radius:50%; justify-content:center; color:#fde68a; }
 .cell.holiday .tag { color:#facc15; }
+.cell.working-day .num { width:27px; height:27px; border:2px solid #86efac; border-radius:50%; justify-content:center; color:#86efac; }
+.cell.working-day .holiday-name { color:#86efac; }
+.cell.short-day .holiday-name { color:#fbbf24; }
 @media (max-width:420px) { .calendar-title { gap:4px; } .calendar-title h1 { font-size:16px; } .year-nav { min-width:30px; padding:5px 8px; } }
 
 .cell .tag { display:flex; flex-direction:column; align-items:center; gap:1px; line-height:1.15; }
