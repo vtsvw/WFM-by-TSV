@@ -7,8 +7,10 @@ if [[ "${1:-}" != "--local" ]]; then
   for tool in curl unzip python3; do command -v "$tool" >/dev/null 2>&1 || { echo "Не найдена команда $tool" >&2; exit 1; }; done
   BOOT_TMP="$(mktemp -d)"
   trap 'rm -rf "$BOOT_TMP"' EXIT
-  echo "Загружаю исходники WFM из основной ветки GitHub…"
-  curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/heads/main.zip" -o "$BOOT_TMP/source.zip"
+  echo "Определяю последний стабильный релиз WFM на GitHub…"
+  TAG="$(curl -fsSL --retry 2 --connect-timeout 15 --max-time 30 -H 'Accept: application/vnd.github+json' https://api.github.com/repos/vtsvw/WFM-by-TSV/releases/latest | python3 -c 'import json,sys; print(json.load(sys.stdin).get("tag_name",""))')"
+  [[ "$TAG" =~ ^[A-Za-z0-9._-]{1,40}$ ]] || { echo "GitHub вернул некорректный тег релиза: $TAG" >&2; exit 1; }
+  curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/$TAG.zip" -o "$BOOT_TMP/source.zip"
   mkdir -p "$BOOT_TMP/source"
   unzip -q "$BOOT_TMP/source.zip" -d "$BOOT_TMP/source"
   LOCAL_INSTALLER="$(find "$BOOT_TMP/source" -type f -path '*/deploy/install.sh' -print -quit)"
@@ -21,7 +23,7 @@ if [[ "${1:-}" != "--local" ]]; then
   fi
 fi
 shift
-APP_VERSION="1.7.1"
+APP_VERSION="1.7.3"
 INSTALL_DIR="/opt/wfm"
 SERVICE_NAME="wfm"
 DATA_DIR="/root/.wfm"
@@ -35,7 +37,7 @@ NC='\033[0m'
 echo -e "${BOLD}${CYAN}"
 echo "╔══════════════════════════════════════╗"
 echo "║          WFM by TSV  installer       ║"
-echo "║     WFM by TSV · 1.7.1               ║"
+echo "║     WFM by TSV · 1.7.3               ║"
 echo "║     Поддержка: t.me/v_tsvw           ║"
 echo "╚══════════════════════════════════════╝"
 echo -e "${NC}"
