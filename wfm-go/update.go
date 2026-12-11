@@ -261,7 +261,7 @@ curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw
 UPDATE_BIN="/usr/local/bin/wfm-update"
 if [[ ! -x "$UPDATE_BIN" ]]; then UPDATE_BIN="/opt/wfm/deploy/bin/wfm-update"; fi
 [[ -x "$UPDATE_BIN" ]] || { echo "Не найден wfm-update" >&2; exit 1; }
-"$UPDATE_BIN" "$ARCHIVE"
+WFM_EXPECTED_VERSION="$TARGET_VERSION" "$UPDATE_BIN" "$ARCHIVE"
 write_status "running" "Установщик завершён. Проверяю версию WFM…" "$CURRENT_VERSION"
 NEW_VERSION=""
 for _ in $(seq 1 60); do
