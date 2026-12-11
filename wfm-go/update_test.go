@@ -55,6 +55,8 @@ func TestGeneratedInstallerUpdateScriptHasValidBashSyntax(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	for _, required := range []string{
 		"https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/${RELEASE_TAG}.zip",
+		"unzip -q \"$ARCHIVE\" -d \"$STAGE\"",
+		"WFM_EXPECTED_VERSION=\"$TARGET_VERSION\" bash \"$UPDATE_BIN\" \"$ARCHIVE\"",
 		"TARGET_VERSION=1.7.3",
 		"export HOME=", "export GOCACHE=", "write_status \"success\"",
 	} {
