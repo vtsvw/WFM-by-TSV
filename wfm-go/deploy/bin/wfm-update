@@ -62,7 +62,7 @@ cleanup() {
   rm -f "$NEW_BIN"
 }
 rollback() {
-  local rc=$?
+  local rc="${1:-$?}"
   trap - ERR
   echo "Обновление не прошло. Выполняю откат…" >&2
   if [[ "$BINARY_SWAPPED" == "1" && -f "$BACKUP_BIN" ]]; then
@@ -131,9 +131,9 @@ systemctl restart "$SERVICE_NAME"
 
 EXPECTED_VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\1/p' "$INSTALL_DIR/main.go" | head -n 1)"
 [[ -n "$EXPECTED_VERSION" ]] || { echo "Не удалось определить версию из main.go" >&2; exit 1; }
-if [[ -n "\${WFM_EXPECTED_VERSION:-}" && "$EXPECTED_VERSION" != "$WFM_EXPECTED_VERSION" ]]; then
+if [[ -n "${WFM_EXPECTED_VERSION:-}" && "$EXPECTED_VERSION" != "$WFM_EXPECTED_VERSION" ]]; then
   echo "Тег релиза требует версию $WFM_EXPECTED_VERSION, но исходники содержат $EXPECTED_VERSION. Установка отменена до замены файлов." >&2
-  false
+  rollback 1
 fi
 PORT="9091"
 SCHEME="http"
@@ -160,7 +160,7 @@ for _ in $(seq 1 45); do
   fi
   sleep 1
 done
-[[ "$HEALTHY" == "1" ]] || { echo "Новая версия не прошла проверку /api/version" >&2; false; }
+[[ "$HEALTHY" == "1" ]] || { echo "Новая версия не прошла проверку /api/version" >&2; rollback 1; }
 
 # Обновляем вспомогательные команды в /usr/local/bin, чтобы CLI не остался старой версии.
 mkdir -p /usr/local/bin
