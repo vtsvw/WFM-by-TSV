@@ -420,7 +420,7 @@ function renderSchedule() {
     const item = resolveDay(state, iso);
     const holidayName = holidays[iso] || "";
     cells.push(
-      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${["holiday", "transfer"].includes(holidayKinds[iso]) ? " holiday" : ""}${holidayKinds[iso] === "working" ? " working-day" : ""}${holidayKinds[iso] === "short" ? " short-day" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
+      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${(["holiday", "transfer"].includes(holidayKinds[iso]) || (!holidayKinds[iso] && Boolean(holidayName))) ? " holiday" : ""}${holidayKinds[iso] === "working" ? " working-day" : ""}${holidayKinds[iso] === "short" ? " short-day" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
     );
   }
   const live = today ? liveFor(resolveDay(state, today), new Date()) : null;
