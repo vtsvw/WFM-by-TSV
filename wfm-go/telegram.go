@@ -571,6 +571,7 @@ func (s *Server) shiftBreak(id string, delta int) (string, error) {
 
 func pushBreaks(in []nBreak, dur int) []nBreak {
 	sorted := append([]nBreak(nil), in...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Offset < sorted[j].Offset })
 	for i := range sorted {
 		if sorted[i].Minutes <= 0 {
 			sorted[i].Minutes = 10
