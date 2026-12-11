@@ -20,6 +20,7 @@ import {
   reduceApplyLearning,
   reduceDayBreaks,
   reduceDayClock,
+  reduceDayNote,
   reducePatch,
   reduceResetDayBreaks,
   reduceResetTemplate,
@@ -29,7 +30,7 @@ import {
   weekdayOffset,
 } from "./engine.js";
 
-const VERSION = "1.7.4";
+const VERSION = "1.7.7";
 const NDFL = 0.13;
 const root = document.querySelector("#app");
 
@@ -50,6 +51,7 @@ let lastInviteURL = "";
 let viewingEmployee = null;
 
 const RELEASE_NOTES = [
+  "Добавлены личные заметки к каждому дню календаря длиной до 60 символов.",
   "Встроен российский производственный календарь на 2023–2027 годы: праздники, переносы выходных, рабочие выходные и сокращённые дни.",
   "Календарь праздников работает без обращения к внешним сайтам и не зависит от доступности КонсультантПлюс.",
   "Обновление загружает исходники только из тега опубликованного релиза и сверяет номер версии перед установкой.",
@@ -420,7 +422,7 @@ function renderSchedule() {
     const item = resolveDay(state, iso);
     const holidayName = holidays[iso] || "";
     cells.push(
-      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${(["holiday", "transfer"].includes(holidayKinds[iso]) || (!holidayKinds[iso] && Boolean(holidayName))) ? " holiday" : ""}${holidayKinds[iso] === "working" ? " working-day" : ""}${holidayKinds[iso] === "short" ? " short-day" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
+      `<button type="button" title="${esc(holidayName)}" class="cell ${dayTone(item)}${(["holiday", "transfer"].includes(holidayKinds[iso]) || (!holidayKinds[iso] && Boolean(holidayName))) ? " holiday" : ""}${holidayKinds[iso] === "working" ? " working-day" : ""}${holidayKinds[iso] === "short" ? " short-day" : ""}${selected === iso ? " selected" : ""}${today === iso ? " today" : ""}" data-act="pick" data-date="${iso}"><span class="num">${d}${item.breaksCustom ? '<i class="mark"></i>' : ""}${item.note ? '<i class="note-mark" title="Есть заметка"></i>' : ""}</span><span class="tag">${holidayName ? `<span class="holiday-name">${esc(holidayName)}</span>` : ""}<span class="day-label">${esc(dayTag(item))}</span></span></button>`,
     );
   }
   const live = today ? liveFor(resolveDay(state, today), new Date()) : null;
@@ -455,6 +457,13 @@ function renderSchedule() {
               <div class="row">
                 <input data-k="dstart" type="time" value="${esc(day.start)}">
                 <input data-k="dend" type="time" value="${esc(day.end)}">
+              </div>
+              <div class="day-note">
+                <label for="day-note-input">Заметка</label>
+                <div class="day-note-control">
+                  <input id="day-note-input" data-k="dnote" type="text" maxlength="120" value="${esc(day.note || "")}" placeholder="Короткая заметка к этому дню" autocomplete="off">
+                  <span class="day-note-count" data-note-count>${Array.from(day.note || "").length}/60</span>
+                </div>
               </div>`
             : `<p class="sub">Выберите день</p>`
         }
@@ -1110,6 +1119,15 @@ root.addEventListener("click", (event) => {
   }
 });
 
+root.addEventListener("input", (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.dataset.k !== "dnote") return;
+  const chars = Array.from(input.value);
+  if (chars.length > 60) input.value = chars.slice(0, 60).join("");
+  const counter = root.querySelector("[data-note-count]");
+  if (counter) counter.textContent = Array.from(input.value).length + "/60";
+});
+
 root.addEventListener("change", (event) => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement) && !(input instanceof HTMLSelectElement)) return;
@@ -1121,6 +1139,7 @@ root.addEventListener("change", (event) => {
   else if (key === "schedule") commit(reducePatch(state, { schedule: input.value === "5/2" ? "5/2" : "2/2" }));
   else if (key === "tat")
     commit(reduceTemplate(state, input.dataset.id, { at: Math.max(0, Math.min(100, Number(input.value) || 0)) }));
+  else if (key === "dnote" && selected) commit(reduceDayNote(state, selected, input.value));
   else if (key === "dstart" && selected) {
     const day = resolveDay(state, selected);
     commit(reduceDayClock(state, selected, input.value, day.end));
