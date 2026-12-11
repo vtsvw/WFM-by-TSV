@@ -8,6 +8,7 @@ import (
 	"log"
 	"mime/multipart"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -571,6 +572,7 @@ func (s *Server) shiftBreak(id string, delta int) (string, error) {
 
 func pushBreaks(in []nBreak, dur int) []nBreak {
 	sorted := append([]nBreak(nil), in...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Offset < sorted[j].Offset })
 	for i := range sorted {
 		if sorted[i].Minutes <= 0 {
 			sorted[i].Minutes = 10
@@ -590,6 +592,16 @@ func pushBreaks(in []nBreak, dur int) []nBreak {
 		}
 		if sorted[i].Offset > dur-sorted[i].Minutes {
 			sorted[i].Offset = max(0, dur-sorted[i].Minutes)
+		}
+	}
+	// Match engine.js resolveOverlaps: pull earlier breaks backward when
+	// a later break was clamped at the end of the shift.
+	for i := len(sorted) - 2; i >= 0; i-- {
+		item := &sorted[i]
+		next := sorted[i+1]
+		maxEnd := next.Offset - 5
+		if item.Offset+item.Minutes > maxEnd {
+			item.Offset = max(0, min(maxEnd-item.Minutes, dur-item.Minutes))
 		}
 	}
 	return sorted
