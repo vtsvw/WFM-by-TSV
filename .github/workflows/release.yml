@@ -29,11 +29,11 @@ jobs:
       - name: Verify source version matches release tag
         working-directory: wfm-go
         env:
-          RELEASE_TAG: \${{ github.ref_name }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\\1/p' main.go | head -n1)"
-          TAG_VERSION="\${RELEASE_TAG#v.}"
-          TAG_VERSION="\${TAG_VERSION#v}"
+          VERSION="$(sed -nE 's/^const AppVersion = "([^"]+)".*/\1/p' main.go | head -n1)"
+          TAG_VERSION="${RELEASE_TAG#v.}"
+          TAG_VERSION="${TAG_VERSION#v}"
           test -n "$VERSION"
           test "$VERSION" = "$TAG_VERSION"
           go test ./...
@@ -41,16 +41,16 @@ jobs:
       - name: Build executable
         working-directory: wfm-go
         env:
-          GOOS: \${{ matrix.goos }}
-          GOARCH: \${{ matrix.goarch }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o "dist/\${{ matrix.name }}" .
+          go build -trimpath -ldflags="-s -w" -o "dist/${{ matrix.name }}" .
       - uses: actions/upload-artifact@v4
         with:
-          name: \${{ matrix.name }}
-          path: wfm-go/dist/\${{ matrix.name }}
+          name: ${{ matrix.name }}
+          path: wfm-go/dist/${{ matrix.name }}
           if-no-files-found: error
           retention-days: 1
   publish:
