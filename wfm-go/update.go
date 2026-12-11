@@ -65,7 +65,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "started": false, "message": "Установлена последняя версия"})
 		return
 	}
-	if err := startInstallerUpdate(info.Latest, s.cfg); err != nil {
+	if err := startInstallerUpdate(info.Tag, info.Latest, s.cfg); err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 		return
@@ -196,7 +196,7 @@ func writeUpdateStatus(path, status, message, version string) error {
 	return os.Rename(tmp, path)
 }
 
-func startInstallerUpdate(expectedVersion string, cfg Config) error {
+func startInstallerUpdate(releaseTag, expectedVersion string, cfg Config) error {
 	updateMu.Lock()
 	defer updateMu.Unlock()
 	dir := dataDir()
@@ -230,6 +230,8 @@ STATUS_FILE=%q
 LOG_FILE=%q
 HEALTH_URL=%q
 CURRENT_VERSION=%q
+RELEASE_TAG=%q
+TARGET_VERSION=%q
 exec >>"$LOG_FILE" 2>&1
 write_status() {
   python3 - "$STATUS_FILE" "$1" "$2" "$3" <<'PY'
@@ -253,22 +255,28 @@ on_error() {
 trap on_error ERR
 sleep 1
 write_status "running" "Запуск официального установщика GitHub…" "$CURRENT_VERSION"
-curl -fsSL https://raw.githubusercontent.com/vtsvw/WFM-by-TSV/main/wfm-go/deploy/install.sh | bash
+ARCHIVE="$(mktemp --suffix=.zip)"
+trap 'rm -f "$ARCHIVE"' EXIT
+curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/\${RELEASE_TAG}.zip" -o "$ARCHIVE"
+UPDATE_BIN="/usr/local/bin/wfm-update"
+if [[ ! -x "$UPDATE_BIN" ]]; then UPDATE_BIN="/opt/wfm/deploy/bin/wfm-update"; fi
+[[ -x "$UPDATE_BIN" ]] || { echo "Не найден wfm-update" >&2; exit 1; }
+"$UPDATE_BIN" "$ARCHIVE"
 write_status "running" "Установщик завершён. Проверяю версию WFM…" "$CURRENT_VERSION"
 NEW_VERSION=""
 for _ in $(seq 1 60); do
   NEW_VERSION="$(curl -kfsS --connect-timeout 2 --max-time 3 "$HEALTH_URL" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
-  if [[ -n "$NEW_VERSION" && "$NEW_VERSION" != "$CURRENT_VERSION" ]]; then break; fi
+  if [[ -n "$NEW_VERSION" && "$NEW_VERSION" == "$TARGET_VERSION" ]]; then break; fi
   sleep 1
 done
-if [[ -z "$NEW_VERSION" || "$NEW_VERSION" == "$CURRENT_VERSION" ]]; then
+if [[ -z "$NEW_VERSION" || "$NEW_VERSION" != "$TARGET_VERSION" ]]; then
   echo "Установщик не подтвердил переход с версии $CURRENT_VERSION на новую." >&2
   write_status "error" "Установщик завершился, но новая версия не подтверждена. Проверьте /root/.wfm/update.log." "$CURRENT_VERSION"
   exit 1
 fi
 write_status "success" "WFM успешно обновлён до версии $NEW_VERSION." "$NEW_VERSION"
 echo "Обновление успешно: $NEW_VERSION $(date -Is)"
-`, statusPath, logPath, healthURL, AppVersion)
+`, statusPath, logPath, healthURL, AppVersion, releaseTag, expectedVersion)
 	if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
 		_ = writeUpdateStatus(statusPath, "error", "Не удалось записать сценарий обновления: "+err.Error(), expectedVersion)
 		return err
