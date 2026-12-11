@@ -14,7 +14,7 @@ func TestNormalizeBreakSetKeepsFixedDurations(t *testing.T) {
 		{ID: "extra", Kind: "rest", At: 95, Minutes: 60},
 	}
 
-	got := normalizeBreakSet(input, 720, true)
+	got := normalizeBreakSet(input, 720, true, nState{})
 	if len(got) != 4 {
 		t.Fatalf("expected 4 breaks, got %d", len(got))
 	}
