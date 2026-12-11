@@ -256,12 +256,13 @@ trap on_error ERR
 sleep 1
 write_status "running" "Запуск официального установщика GitHub…" "$CURRENT_VERSION"
 ARCHIVE="$(mktemp --suffix=.zip)"
-trap 'rm -f "$ARCHIVE"' EXIT
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"; rm -f "$ARCHIVE"' EXIT
 curl -fL --retry 2 --connect-timeout 15 --max-time 300 "https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/${RELEASE_TAG}.zip" -o "$ARCHIVE"
-UPDATE_BIN="/usr/local/bin/wfm-update"
-if [[ ! -x "$UPDATE_BIN" ]]; then UPDATE_BIN="/opt/wfm/deploy/bin/wfm-update"; fi
-[[ -x "$UPDATE_BIN" ]] || { echo "Не найден wfm-update" >&2; exit 1; }
-WFM_EXPECTED_VERSION="$TARGET_VERSION" "$UPDATE_BIN" "$ARCHIVE"
+unzip -q "$ARCHIVE" -d "$STAGE"
+UPDATE_BIN="$(find "$STAGE" -type f -path '*/deploy/bin/wfm-update' -print -quit)"
+[[ -n "$UPDATE_BIN" && -f "$UPDATE_BIN" ]] || { echo "В релизном архиве не найден deploy/bin/wfm-update" >&2; exit 1; }
+WFM_EXPECTED_VERSION="$TARGET_VERSION" bash "$UPDATE_BIN" "$ARCHIVE"
 write_status "running" "Установщик завершён. Проверяю версию WFM…" "$CURRENT_VERSION"
 NEW_VERSION=""
 for _ in $(seq 1 60); do
