@@ -57,7 +57,7 @@ func TestGeneratedInstallerUpdateScriptHasValidBashSyntax(t *testing.T) {
 		"https://github.com/vtsvw/WFM-by-TSV/archive/refs/tags/${RELEASE_TAG}.zip",
 		"unzip -q \"$ARCHIVE\" -d \"$STAGE\"",
 		"WFM_EXPECTED_VERSION=\"$TARGET_VERSION\" bash \"$UPDATE_BIN\" \"$ARCHIVE\"",
-		"TARGET_VERSION=1.7.3",
+		"TARGET_VERSION=\\\"1.7.3\\\"",
 		"export HOME=", "export GOCACHE=", "write_status \"success\"",
 	} {
 		if !strings.Contains(string(body), required) { t.Errorf("generated script missing %q", required) }
